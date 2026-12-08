@@ -1,17 +1,16 @@
 use crate::mle::optimize_mle_1d;
 use pgrx::prelude::*;
 
-/// Computes the Exponentially Weighted Moving Average (EWMA) volatility series.
-/// Given an array of returns and a decay factor lambda (e.g., 0.94 for RiskMetrics).
-/// Returns an array of volatilities of the same length.
-#[pg_extern]
-pub fn pgquant_ewma_vol(returns: Vec<f64>, lambda: f64) -> Vec<f64> {
-    if returns.is_empty() {
-        return Vec::new();
+/// Standalone mathematical computation for EWMA volatility series.
+pub fn compute_ewma_vol(returns: &[f64], lambda: f64) -> Result<Vec<f64>, &'static str> {
+    if !lambda.is_finite() || lambda <= 0.0 || lambda >= 1.0 {
+        return Err("Lambda must be finite and between 0 and 1 (exclusive).");
     }
-
-    if lambda <= 0.0 || lambda >= 1.0 {
-        pgrx::error!("Lambda must be between 0 and 1 (exclusive).");
+    if returns.iter().any(|r| !r.is_finite()) {
+        return Err("Returns array cannot contain NaN or infinite values.");
+    }
+    if returns.is_empty() {
+        return Ok(Vec::new());
     }
 
     // Initialize with sample variance of the provided series
@@ -33,12 +32,20 @@ pub fn pgquant_ewma_vol(returns: Vec<f64>, lambda: f64) -> Vec<f64> {
     let mut vol_series = Vec::with_capacity(returns.len());
     let mut current_var = initial_var;
 
-    for r in returns {
+    for &r in returns {
         current_var = lambda * current_var + (1.0 - lambda) * (r * r);
         vol_series.push(current_var.sqrt());
     }
 
-    vol_series
+    Ok(vol_series)
+}
+
+/// Computes the Exponentially Weighted Moving Average (EWMA) volatility series.
+/// Given an array of returns and a decay factor lambda (e.g., 0.94 for RiskMetrics).
+/// Returns an array of volatilities of the same length.
+#[pg_extern]
+pub fn pgquant_ewma_vol(returns: Vec<f64>, lambda: f64) -> Vec<f64> {
+    compute_ewma_vol(&returns, lambda).unwrap_or_else(|e| pgrx::error!("{}", e))
 }
 
 /// Estimates the optimal EWMA lambda via MLE using Brent's method.
@@ -48,6 +55,9 @@ pub fn pgquant_ewma_vol(returns: Vec<f64>, lambda: f64) -> Vec<f64> {
 pub fn pgquant_ewma_lambda_mle(returns: Vec<f64>) -> f64 {
     if returns.len() < 3 {
         pgrx::error!("Need at least 3 observations for lambda estimation");
+    }
+    if returns.iter().any(|r| !r.is_finite()) {
+        pgrx::error!("Returns array cannot contain NaN or infinite values");
     }
 
     // Initialize variance as sample variance of all returns using Welford's algorithm
@@ -222,5 +232,21 @@ mod tests {
             est,
             nll_high
         );
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn test_ewma_vol_validation_rejects_nan_and_inf() {
+        assert!(compute_ewma_vol(&[0.01, -0.02], f64::NAN).is_err());
+        assert!(compute_ewma_vol(&[0.01, -0.02], f64::INFINITY).is_err());
+        assert!(compute_ewma_vol(&[0.01, -0.02], 0.0).is_err());
+        assert!(compute_ewma_vol(&[0.01, -0.02], 1.0).is_err());
+        assert!(compute_ewma_vol(&[0.01, f64::NAN], 0.94).is_err());
+        assert!(compute_ewma_vol(&[0.01, f64::INFINITY], 0.94).is_err());
+        assert!(compute_ewma_vol(&[], 0.94).unwrap().is_empty());
     }
 }

@@ -17,6 +17,9 @@ pub fn risk_parity_ccd(cov: &DMatrix<f64>, max_iters: usize, tol: f64) -> Result
         return Err("Covariance matrix cannot be empty".to_string());
     }
     if n == 1 {
+        if !cov[(0, 0)].is_finite() || cov[(0, 0)] <= 0.0 {
+            return Err("Covariance matrix diagonal elements must be positive.".to_string());
+        }
         return Ok(vec![1.0]);
     }
 
@@ -90,6 +93,9 @@ pub fn compute_risk_parity(cov_matrix: &[f64]) -> Result<Vec<f64>, String> {
     }
 
     if n == 1 {
+        if cov_matrix[0] <= 0.0 {
+            return Err("Covariance matrix diagonal elements must be positive.".to_string());
+        }
         return Ok(vec![1.0]);
     }
 
@@ -273,6 +279,9 @@ mod unit_tests {
         assert!(compute_risk_parity(&[0.04, 0.01]).is_err());
         assert!(compute_risk_parity(&[0.04, 0.02, 0.01, 0.04]).is_err());
         assert!(compute_risk_parity(&[-0.04, 0.0, 0.0, 0.04]).is_err());
+        assert!(compute_risk_parity(&[-0.04]).is_err());
+        assert!(compute_risk_parity(&[0.0]).is_err());
+        assert!(compute_risk_parity(&[f64::NAN]).is_err());
     }
 
     #[test]

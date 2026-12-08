@@ -2,6 +2,35 @@ use clarabel::algebra::*;
 use clarabel::solver::*;
 use pgrx::prelude::*;
 
+/// Validates inputs for constrained mean-variance optimization.
+pub fn validate_constrained_inputs(
+    returns: &[f64],
+    cov_matrix: &[f64],
+    risk_free_rate: f64,
+    risk_aversion: f64,
+) -> Result<(), &'static str> {
+    let n = returns.len();
+    if n == 0 {
+        return Err("Returns array cannot be empty.");
+    }
+    if returns.iter().any(|r| !r.is_finite()) {
+        return Err("Returns array cannot contain NaN or infinite values.");
+    }
+    if cov_matrix.len() != n * n {
+        return Err("Covariance matrix length must be N^2 where N is the length of returns.");
+    }
+    if cov_matrix.iter().any(|c| !c.is_finite()) {
+        return Err("Covariance matrix cannot contain NaN or infinite values.");
+    }
+    if !risk_free_rate.is_finite() {
+        return Err("Risk-free rate cannot be NaN or infinite.");
+    }
+    if !risk_aversion.is_finite() || risk_aversion <= 0.0 {
+        return Err("Risk aversion must be > 0 and finite.");
+    }
+    Ok(())
+}
+
 /// Calculates the long-only constrained mean-variance optimal portfolio weights.
 ///
 /// Formulation:
@@ -25,16 +54,9 @@ pub fn pgquant_mv_optimize_constrained(
     risk_free_rate: f64,
     risk_aversion: f64,
 ) -> Result<Vec<f64>, pgrx::spi::Error> {
+    validate_constrained_inputs(&returns, &cov_matrix, risk_free_rate, risk_aversion)
+        .unwrap_or_else(|e| pgrx::error!("{}", e));
     let n = returns.len();
-    if n == 0 {
-        pgrx::error!("Returns array cannot be empty.");
-    }
-    if cov_matrix.len() != n * n {
-        pgrx::error!("Covariance matrix length must be N^2 where N is the length of returns.");
-    }
-    if risk_aversion <= 0.0 {
-        pgrx::error!("Risk aversion must be > 0.");
-    }
 
     // Build upper triangular P matrix in CSC format
     let mut p_colptr = vec![0; n + 1];
@@ -130,5 +152,26 @@ mod tests {
 
         assert!((w[0] - 0.4285714).abs() < 1e-4);
         assert!((w[1] - 0.5714285).abs() < 1e-4);
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn test_constrained_validation_rejects_nan_and_inf() {
+        let valid_cov = [0.04, 0.01, 0.01, 0.05];
+        assert!(validate_constrained_inputs(&[0.1, 0.12], &valid_cov, 0.02, 2.0).is_ok());
+        assert!(validate_constrained_inputs(&[f64::NAN, 0.12], &valid_cov, 0.02, 2.0).is_err());
+        assert!(
+            validate_constrained_inputs(&[0.1, 0.12], &[0.04, f64::NAN, 0.01, 0.05], 0.02, 2.0)
+                .is_err()
+        );
+        assert!(validate_constrained_inputs(&[0.1, 0.12], &valid_cov, f64::NAN, 2.0).is_err());
+        assert!(validate_constrained_inputs(&[0.1, 0.12], &valid_cov, 0.02, f64::NAN).is_err());
+        assert!(
+            validate_constrained_inputs(&[0.1, 0.12], &valid_cov, 0.02, f64::INFINITY).is_err()
+        );
     }
 }

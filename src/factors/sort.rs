@@ -33,14 +33,20 @@ pub fn pgquant_portfolio_sort(
     // Group by date: date -> Vec<(symbol, value)>
     let mut grouped_by_date: BTreeMap<pgrx::datum::Date, Vec<(String, f64)>> = BTreeMap::new();
     for (sym, date, val) in data {
+        if !val.is_finite() {
+            pgrx::error!(
+                "Characteristic value for symbol '{}' cannot be NaN or infinite",
+                sym
+            );
+        }
         grouped_by_date.entry(date).or_default().push((sym, val));
     }
 
     let mut results = Vec::with_capacity(data_len);
 
     for (date, mut records) in grouped_by_date {
-        // Sort by characteristic value ascending
-        records.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        // Sort by characteristic value ascending using a guaranteed total order
+        records.sort_by(|a, b| a.1.total_cmp(&b.1));
         let n = records.len() as f64;
 
         for (i, (sym, _val)) in records.into_iter().enumerate() {

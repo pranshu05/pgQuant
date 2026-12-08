@@ -21,6 +21,9 @@ pub fn pgquant_garch11_normal(
     if returns.len() < 10 {
         pgrx::error!("Need at least 10 observations for GARCH(1,1) estimation");
     }
+    if returns.iter().any(|r| !r.is_finite()) {
+        pgrx::error!("Returns array cannot contain NaN or infinite values");
+    }
 
     let mut mean = 0.0;
     let mut m2 = 0.0;
@@ -31,6 +34,11 @@ pub fn pgquant_garch11_normal(
         m2 += delta * (r - mean);
     }
     let sample_var = m2 / (returns.len() as f64 - 1.0);
+    if !sample_var.is_finite() || sample_var <= 0.0 {
+        pgrx::error!(
+            "Returns series must have strictly positive variance for GARCH(1,1) estimation"
+        );
+    }
 
     let init_state = |p: &[f64]| {
         let omega = p[0];
@@ -99,6 +107,9 @@ pub fn pgquant_garch11_t(
     if returns.len() < 10 {
         pgrx::error!("Need at least 10 observations for GARCH(1,1) estimation");
     }
+    if returns.iter().any(|r| !r.is_finite()) {
+        pgrx::error!("Returns array cannot contain NaN or infinite values");
+    }
 
     let mut mean = 0.0;
     let mut m2 = 0.0;
@@ -109,6 +120,11 @@ pub fn pgquant_garch11_t(
         m2 += delta * (r - mean);
     }
     let sample_var = m2 / (returns.len() as f64 - 1.0);
+    if !sample_var.is_finite() || sample_var <= 0.0 {
+        pgrx::error!(
+            "Returns series must have strictly positive variance for GARCH(1,1) estimation"
+        );
+    }
 
     let init_state = |p: &[f64]| {
         let omega = p[0];

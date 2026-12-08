@@ -1,5 +1,86 @@
 use pgrx::prelude::*;
 
+/// Standalone mathematical computation for portfolio risk decomposition.
+#[allow(clippy::type_complexity)]
+pub fn compute_risk_decomposition(
+    weights: &[f64],
+    cov_matrix: &[f64],
+) -> Result<Vec<(i32, f64, f64, f64, f64, f64)>, String> {
+    let n = weights.len();
+
+    if n == 0 {
+        return Err("Weights array cannot be empty.".to_string());
+    }
+    if weights.iter().any(|w| !w.is_finite()) {
+        return Err("Weights array cannot contain NaN or infinite values.".to_string());
+    }
+    if cov_matrix.len() != n * n {
+        return Err(format!(
+            "Covariance matrix length must be N^2 ({}), got {}.",
+            n * n,
+            cov_matrix.len()
+        ));
+    }
+    if cov_matrix.iter().any(|c| !c.is_finite()) {
+        return Err("Covariance matrix cannot contain NaN or infinite values.".to_string());
+    }
+
+    // Validate weights sum to ~1.0 (tolerance for floating-point)
+    let w_sum: f64 = weights.iter().sum();
+    if !w_sum.is_finite() || (w_sum - 1.0).abs() > 1e-6 {
+        return Err(format!(
+            "Weights must sum to 1.0, got {:.10}. Normalize before calling.",
+            w_sum
+        ));
+    }
+
+    // Compute Σw  (matrix-vector product, O(N²))
+    let mut sigma_w = vec![0.0; n];
+    for i in 0..n {
+        let mut s = 0.0;
+        for j in 0..n {
+            s += cov_matrix[i * n + j] * weights[j];
+        }
+        sigma_w[i] = s;
+    }
+
+    // Portfolio variance: w^T Σ w = w · (Σw)
+    let port_var: f64 = weights
+        .iter()
+        .zip(sigma_w.iter())
+        .map(|(&wi, &swi)| wi * swi)
+        .sum();
+
+    if !port_var.is_finite() || port_var <= 0.0 {
+        return Err(format!(
+            "Portfolio variance is non-positive ({:.2e}). Check covariance matrix is valid PSD.",
+            port_var
+        ));
+    }
+
+    let port_vol = port_var.sqrt();
+
+    // Build result rows
+    let rows: Vec<_> = (0..n)
+        .map(|i| {
+            let mrc_i = sigma_w[i] / port_vol;
+            let crc_i = weights[i] * mrc_i;
+            let pct_i = crc_i / port_vol; // = w_i * (Σw)_i / port_var
+
+            (
+                (i + 1) as i32, // 1-indexed asset_index (SQL convention)
+                weights[i],
+                mrc_i,
+                crc_i,
+                pct_i,
+                port_vol,
+            )
+        })
+        .collect();
+
+    Ok(rows)
+}
+
 /// Decomposes portfolio risk into per-asset contributions.
 ///
 /// For a portfolio with weights `w` and covariance matrix `Σ`:
@@ -45,72 +126,8 @@ pub fn pgquant_risk_decomposition(
     >,
     pgrx::spi::Error,
 > {
-    let n = weights.len();
-
-    if n == 0 {
-        pgrx::error!("Weights array cannot be empty.");
-    }
-    if cov_matrix.len() != n * n {
-        pgrx::error!(
-            "Covariance matrix length must be N^2 ({}), got {}.",
-            n * n,
-            cov_matrix.len()
-        );
-    }
-
-    // Validate weights sum to ~1.0 (tolerance for floating-point)
-    let w_sum: f64 = weights.iter().sum();
-    if (w_sum - 1.0).abs() > 1e-6 {
-        pgrx::error!(
-            "Weights must sum to 1.0, got {:.10}. Normalize before calling.",
-            w_sum
-        );
-    }
-
-    // Compute Σw  (matrix-vector product, O(N²))
-    let mut sigma_w = vec![0.0; n];
-    for i in 0..n {
-        let mut s = 0.0;
-        for j in 0..n {
-            s += cov_matrix[i * n + j] * weights[j];
-        }
-        sigma_w[i] = s;
-    }
-
-    // Portfolio variance: w^T Σ w = w · (Σw)
-    let port_var: f64 = weights
-        .iter()
-        .zip(sigma_w.iter())
-        .map(|(&wi, &swi)| wi * swi)
-        .sum();
-
-    if port_var <= 0.0 {
-        pgrx::error!(
-            "Portfolio variance is non-positive ({:.2e}). Check covariance matrix is valid PSD.",
-            port_var
-        );
-    }
-
-    let port_vol = port_var.sqrt();
-
-    // Build result rows
-    let rows: Vec<_> = (0..n)
-        .map(|i| {
-            let mrc_i = sigma_w[i] / port_vol;
-            let crc_i = weights[i] * mrc_i;
-            let pct_i = crc_i / port_vol; // = w_i * (Σw)_i / port_var
-
-            (
-                (i + 1) as i32, // 1-indexed asset_index (SQL convention)
-                weights[i],
-                mrc_i,
-                crc_i,
-                pct_i,
-                port_vol,
-            )
-        })
-        .collect();
-
+    let rows =
+        compute_risk_decomposition(&weights, &cov_matrix).unwrap_or_else(|e| pgrx::error!("{}", e));
     Ok(TableIterator::new(rows))
 }
 
@@ -312,5 +329,21 @@ mod tests {
                 target_pct
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn test_risk_decomposition_rejects_nan_and_inf() {
+        let cov = [0.04, 0.01, 0.01, 0.09];
+        assert!(compute_risk_decomposition(&[f64::NAN, 1.0], &cov).is_err());
+        assert!(compute_risk_decomposition(&[f64::INFINITY, 0.0], &cov).is_err());
+        assert!(compute_risk_decomposition(&[0.6, 0.4], &[0.04, f64::NAN, 0.01, 0.09]).is_err());
+        assert!(
+            compute_risk_decomposition(&[0.6, 0.4], &[0.04, 0.01, 0.01, f64::INFINITY]).is_err()
+        );
     }
 }

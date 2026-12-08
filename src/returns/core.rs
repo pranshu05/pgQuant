@@ -62,7 +62,7 @@ pub fn pgquant_log_returns(
         name!(log_return, f64),
     ),
 > {
-    let timeseries = fetch_timeseries(query).unwrap_or_else(|e| {
+    let mut timeseries = fetch_timeseries(query).unwrap_or_else(|e| {
         pgrx::error!("Failed to fetch timeseries: {}", e);
     });
 
@@ -70,13 +70,17 @@ pub fn pgquant_log_returns(
         return pgrx::iter::TableIterator::new(Vec::new());
     }
 
+    // Ensure deterministic ordering even if the caller omitted ORDER BY symbol, date
+    timeseries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+
     let mut results = Vec::with_capacity(timeseries.len());
     let mut iter = timeseries.into_iter();
     let mut prev = iter.next().unwrap();
 
     for current in iter {
         if current.0 == prev.0 {
-            let log_ret = (current.2 / prev.2).ln();
+            let log_ret = compute_log_return(current.2, prev.2)
+                .unwrap_or_else(|e| pgrx::error!("{}", e));
             results.push((current.0, current.1, log_ret));
             prev.2 = current.2;
         } else {
@@ -106,7 +110,7 @@ pub fn pgquant_simple_returns(
         name!(simple_return, f64),
     ),
 > {
-    let timeseries = fetch_timeseries(query).unwrap_or_else(|e| {
+    let mut timeseries = fetch_timeseries(query).unwrap_or_else(|e| {
         pgrx::error!("Failed to fetch timeseries: {}", e);
     });
 
@@ -114,13 +118,17 @@ pub fn pgquant_simple_returns(
         return pgrx::iter::TableIterator::new(Vec::new());
     }
 
+    // Ensure deterministic ordering even if the caller omitted ORDER BY symbol, date
+    timeseries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+
     let mut results = Vec::with_capacity(timeseries.len());
     let mut iter = timeseries.into_iter();
     let mut prev = iter.next().unwrap();
 
     for current in iter {
         if current.0 == prev.0 {
-            let simple_ret = (current.2 - prev.2) / prev.2;
+            let simple_ret = compute_simple_return(current.2, prev.2)
+                .unwrap_or_else(|e| pgrx::error!("{}", e));
             results.push((current.0, current.1, simple_ret));
             prev.2 = current.2;
         } else {
@@ -252,6 +260,40 @@ mod tests {
         // MSFT 2026-10-02 return: ln(295/300)
         assert_eq!(results[2].0, "MSFT");
         assert!((results[2].2 - (295.0_f64 / 300.0_f64).ln()).abs() < 1e-6);
+    }
+
+    #[pg_test]
+    fn test_pgquant_returns_unsorted_input() {
+        Spi::run(
+            "CREATE TEMP TABLE test_prices_unsorted (symbol text, date date, price double precision);",
+        )
+        .unwrap();
+        // Deliberately interleaved symbols and out-of-order dates
+        Spi::run(
+            "INSERT INTO test_prices_unsorted VALUES
+            ('MSFT', '2026-10-02', 295.0),
+            ('AAPL', '2026-10-03', 153.0),
+            ('AAPL', '2026-10-01', 150.0),
+            ('MSFT', '2026-10-01', 300.0),
+            ('AAPL', '2026-10-02', 155.0);",
+        )
+        .unwrap();
+
+        let query = "SELECT symbol, date, price FROM test_prices_unsorted;";
+        let log_results: Vec<_> = pgquant_log_returns(query).collect();
+        assert_eq!(log_results.len(), 3);
+        assert_eq!(log_results[0].0, "AAPL");
+        assert!((log_results[0].2 - (155.0_f64 / 150.0_f64).ln()).abs() < 1e-6);
+        assert_eq!(log_results[1].0, "AAPL");
+        assert!((log_results[1].2 - (153.0_f64 / 155.0_f64).ln()).abs() < 1e-6);
+        assert_eq!(log_results[2].0, "MSFT");
+        assert!((log_results[2].2 - (295.0_f64 / 300.0_f64).ln()).abs() < 1e-6);
+
+        let simple_results: Vec<_> = pgquant_simple_returns(query).collect();
+        assert_eq!(simple_results.len(), 3);
+        assert!((simple_results[0].2 - (155.0 - 150.0) / 150.0).abs() < 1e-6);
+        assert!((simple_results[1].2 - (153.0 - 155.0) / 155.0).abs() < 1e-6);
+        assert!((simple_results[2].2 - (295.0 - 300.0) / 300.0).abs() < 1e-6);
     }
 
     #[pg_test]
