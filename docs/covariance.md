@@ -15,7 +15,11 @@ Computes the sample covariance matrix for a panel of returns using list-wise del
   ```
 
 ### `pgquant_shrinkage_cov_lw(query TEXT)`
-Computes the Ledoit-Wolf shrinkage covariance matrix towards a scaled identity target. This is useful when the number of observations is comparable to or smaller than the number of assets, making the sample covariance matrix ill-conditioned. The optimal shrinkage intensity is computed analytically.
+Computes the Ledoit-Wolf shrinkage covariance matrix towards a scaled identity target ($F = \mu I$, where $\mu = \operatorname{tr}(S)/N$). This is useful when the number of observations is comparable to or smaller than the number of assets, making the sample covariance matrix ill-conditioned. The optimal shrinkage intensity $\lambda \in [0, 1]$ is computed analytically using the finite-sample unbiased variance estimator for sample covariance entries (Schäfer & Strimmer, 2005; Ledoit & Wolf, 2004):
+
+$$\Sigma_{\text{shrunk}} = \lambda (\mu I) + (1 - \lambda) S, \qquad \lambda = \operatorname{clamp}\!\left(\frac{\sum_{i,j} \widehat{\operatorname{Var}}(s_{ij})}{\sum_{i,j} (s_{ij} - f_{ij})^2},\; 0,\; 1\right)$$
+
+where $\widehat{\operatorname{Var}}(s_{ij}) = \frac{T}{(T - 1)^3} \sum_{t=1}^{T} (w_{t,ij} - \bar{w}_{ij})^2$ for centered returns $w_{t,ij} = (r_{t,i} - \bar{r}_i)(r_{t,j} - \bar{r}_j)$.
 
 - **Arguments:**
   - `query`: A string containing a SQL query that returns exactly three columns: `(symbol TEXT, date DATE, return DOUBLE PRECISION)`.
