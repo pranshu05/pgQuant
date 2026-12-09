@@ -26,3 +26,4 @@ Fixes # (issue)
 - [ ] I have made corresponding changes to the markdown documentation in `docs/`.
 - [ ] I have added/updated tests that prove my mathematical models are accurate against standard benchmarks (e.g., Python/pandas/scipy).
 - [ ] Existing `cargo test` suites pass locally with my changes.
+- [ ] I have run `cargo pgrx test` and confirmed the tests pass.

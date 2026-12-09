@@ -14,6 +14,14 @@ Thank you for your interest in contributing to `pgQuant`! This project brings qu
 3. Ensure you add tests (both Rust unit tests and `#[pg_test]` integration tests) for any new logic.
 4. Update documentation in `docs/` and inline comments as needed.
 
+## Claiming an issue
+
+Before starting work, comment on the issue to ask a maintainer to assign it to you. Keep only one open issue assigned to you at a time, including during KWoC. If you're stuck or need to drop the issue, let the maintainers know in the issue thread so they can help or free it up for someone else.
+
+## Getting help
+
+For help with an issue you're working on, ask in the issue thread on [GitHub Issues](https://github.com/pranshu05/pgQuant/issues). For general questions about pgQuant or contributing, use [GitHub Discussions](https://github.com/pranshu05/pgQuant/discussions).
+
 ## Good First Issues
 
 If you're looking for a place to start, consider contributing to tasks we haven't implemented yet from our roadmap, such as:
