@@ -17,6 +17,19 @@ Where $\lambda$ is risk aversion, $\Sigma$ is the covariance matrix, $\mu$ is th
 - **Returns:** A 1D array (`DOUBLE PRECISION[]`) containing the optimal weights for the risky assets.
 - **Note:** Because this is an *unconstrained* optimization, the sum of the returned weights is not guaranteed to be $1.0$, and the weights can be negative (implying short selling). The residual weight $1 - \sum w_i$ is implicitly allocated to the risk-free asset.
 
+```sql
+SELECT pgquant_mv_optimize_unconstrained(
+    ARRAY[0.10, 0.12],
+    ARRAY[0.04, 0.01, 0.01, 0.05],
+    0.02,
+    2.0
+);
+```
+```text
+pgquant_mv_optimize_unconstrained
+{0.7894736842105262,0.8421052631578947}
+```
+
 ## Black-Litterman Model
 
 The Black-Litterman model combines market equilibrium returns with subjective investor views to produce stable expected returns, resolving the sensitivity issues of standard mean-variance optimization.
@@ -36,6 +49,10 @@ SELECT * FROM pgquant_black_litterman(
     omega_matrix => ARRAY[0.01] -- 1x1 uncertainty matrix
 );
 ```
+```text
+expected_returns                          | posterior_covariance
+{0.05666666666666667,0.05111111111111112} | {0.041833333333333333,0.010722222222222223,0.010722222222222223,0.05220370370370371}
+```
 **Returns**: `(expected_returns double precision[], posterior_covariance double precision[])`
 
 ### `pgquant_bl_idzorek_omega`
@@ -52,13 +69,17 @@ $$\Omega_{ii} = \max\left( \tau \frac{1 - c_i}{c_i} (P \Sigma P^T)_{ii}, \, \eps
 
 ```sql
 SELECT pgquant_bl_idzorek_omega(
-    market_weights => ARRAY[0.5, 0.5],
-    cov_matrix => ARRAY[0.04, 0.01, 0.01, 0.05],
-    risk_aversion => 2.0,
-    tau => 0.05,
-    p_matrix => ARRAY[1.0, -1.0],
-    view_confidences => ARRAY[0.5] -- 50% confidence in the view
+    ARRAY[0.5, 0.5],
+    ARRAY[0.04, 0.01, 0.01, 0.05],
+    2.0,
+    0.05,
+    ARRAY[1.0, -1.0],
+    ARRAY[0.5] -- 50% confidence in the view
 );
+```
+```text
+pgquant_bl_idzorek_omega
+{0.0035000000000000005}
 ```
 **Returns**: `double precision[]` (A flattened KxK diagonal $\Omega$ matrix ready to be fed into `pgquant_black_litterman`).
 
@@ -91,15 +112,25 @@ SELECT pgquant_risk_parity_optimize(
         0.002, 0.009, 0.01
     ]
 );
+-- Result: {0.2903909680407214,0.17740225798981965,0.5322067739694589}
 
 -- End-to-end: compute covariance from returns, then find risk parity weights
 WITH cov AS (
-    SELECT pgquant_sample_cov(
-        'SELECT symbol, date, return FROM daily_returns ORDER BY symbol, date',
-        ARRAY['AAPL', 'MSFT', 'GOOG']
-    ) AS matrix
+    SELECT cov_matrix
+    FROM pgquant_sample_cov_matrix($$
+        SELECT symbol, date, ret
+        FROM (VALUES
+            ('A', DATE '2026-01-01',  0.01::double precision),
+            ('A', DATE '2026-01-02',  0.02),
+            ('A', DATE '2026-01-03', -0.01),
+            ('B', DATE '2026-01-01',  0.02),
+            ('B', DATE '2026-01-02',  0.01),
+            ('B', DATE '2026-01-03', -0.02)
+        ) AS returns(symbol, date, ret)
+    $$)
 )
-SELECT pgquant_risk_parity_optimize(matrix) FROM cov;
+SELECT pgquant_risk_parity_optimize(cov_matrix) FROM cov;
+-- Result: {0.5767679976384092,0.42323200236159075}
 ```
 
 **Key properties:**
@@ -136,7 +167,10 @@ For a portfolio with weights $w$ and covariance matrix $\Sigma$:
 SELECT * FROM pgquant_risk_decomposition(
     weights => ARRAY[0.6, 0.4],
     cov_matrix => ARRAY[0.04, 0.015, 0.015, 0.09]
-);
+) ORDER BY asset_index;
+-- asset_index | weight | marginal_risk_contribution | component_risk_contribution | pct_risk_contribution | portfolio_volatility
+-- 1 | 0.6 | 0.15811388300841897 | 0.09486832980505137 | 0.5 | 0.18973665961010275
+-- 2 | 0.4 | 0.23717082451262847 | 0.09486832980505139 | 0.5000000000000001 | 0.18973665961010275
 
 -- Verify Euler identity
 SELECT
@@ -147,6 +181,7 @@ FROM pgquant_risk_decomposition(
     ARRAY[0.04, 0.015, 0.015, 0.09]
 );
 -- sum_crc ≈ port_vol (exact equality to machine precision)
+-- sum_crc: 0.18973665961010278; port_vol: 0.18973665961010275
 
 -- Verify risk parity produces equal contributions
 WITH rp AS (
@@ -157,8 +192,12 @@ WITH rp AS (
 SELECT * FROM pgquant_risk_decomposition(
     (SELECT weights FROM rp),
     ARRAY[0.04, 0.006, 0.002, 0.006, 0.09, 0.009, 0.002, 0.009, 0.01]
-);
+) ORDER BY asset_index;
 -- All pct_risk_contribution values should be ≈ 0.333 (1/3)
+-- asset_index | weight | marginal_risk_contribution | component_risk_contribution | pct_risk_contribution | portfolio_volatility
+-- 1 | 0.2903909680407214 | 0.12560639556680547 | 0.03647496280075042 | 0.33333333333333387 | 0.10942488840225108
+-- 2 | 0.17740225798981965 | 0.20560596699306655 | 0.036474962800750334 | 0.3333333333333331 | 0.10942488840225108
+-- 3 | 0.5322067739694589 | 0.06853532233102219 | 0.03647496280075034 | 0.33333333333333315 | 0.10942488840225108
 
 -- Find concentrated risk positions
 SELECT asset_index, pct_risk_contribution
@@ -170,5 +209,7 @@ FROM pgquant_risk_decomposition(
           0.002, 0.003, 0.002, 0.0064]
 )
 WHERE pct_risk_contribution > 0.30
-ORDER BY pct_risk_contribution DESC;
+ORDER BY pct_risk_contribution DESC, asset_index;
+-- asset_index | pct_risk_contribution
+-- 2 | 0.5377906976744187
 ```
