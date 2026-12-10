@@ -75,6 +75,8 @@ Once installed, connect to your PostgreSQL database and enable the extension:
 CREATE EXTENSION pgquant;
 ```
 
+Try the [runnable SQL demo](examples/README.md) with synthetic price data.
+
 ### 2. Manual Pre-Compiled Installation
 You can also manually download the pre-compiled binary for your specific PostgreSQL version directly from the [GitHub Releases](https://github.com/pranshu05/pgQuant/releases) page.
 
