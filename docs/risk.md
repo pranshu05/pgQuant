@@ -30,6 +30,7 @@ Computes the historical Expected Shortfall by averaging the lowest returns up to
 - **Returns:** `DOUBLE PRECISION` — the negated average of the selected tail returns.
 - **Example:**
   ```sql
+  -- Use 60% confidence so the five sample returns provide two tail observations.
   SELECT pgquant_es_historical(
       returns => ARRAY[-0.04, -0.02, 0.01, 0.02, 0.03]::DOUBLE PRECISION[],
       confidence => 0.60
