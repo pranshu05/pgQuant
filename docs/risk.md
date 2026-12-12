@@ -1,4 +1,4 @@
-# Risk Metrics (VaR & ES)
+# Risk Metrics (VaR, ES & Drawdown)
 
 `pgQuant` provides Value at Risk (VaR) and Expected Shortfall (ES, also known as Conditional VaR) estimation natively inside Postgres.
 
@@ -95,4 +95,22 @@ Computes the Student-t Expected Shortfall, the expected loss in the lower tail b
 - **Example:**
   ```sql
   SELECT pgquant_es_t(mean => 0.001, stddev => 0.015, dof => 5.0, confidence => 0.95) AS es_95_t;
+  ```
+
+## Maximum Drawdown
+
+Maximum drawdown is the worst peak-to-trough loss of a cumulative return path. It complements VaR and ES, which describe the return distribution and ignore the order of returns.
+
+### `pgquant_max_drawdown(returns DOUBLE PRECISION[])`
+Computes the maximum drawdown of a simple-return series. A wealth index is built as `W_i = W_{i-1} * (1 + r_i)` with `W_0 = 1`, the running peak is `P_i = max(W_0..=W_i)`, and the result is the maximum of `1 - W_i / P_i`.
+- **Arguments:**
+  - `returns`: Nonempty array of finite simple returns in time order, each at least `-1.0`.
+- **Returns:** `DOUBLE PRECISION` — the maximum drawdown in `[0, 1]`. `0.202` means a 20.2% peak-to-trough loss. The function returns `0.0` if the path never falls below a previous peak, and `max(0, -r)` for a single return `r`.
+- **Errors:** raises an error for an empty array, for NaN or infinite values, and for returns below `-1.0`.
+- **Example:**
+  ```sql
+  SELECT pgquant_max_drawdown(
+      returns => ARRAY[0.10, -0.20, 0.05, -0.05]::DOUBLE PRECISION[]
+  ) AS max_drawdown;
+  -- ≈ 0.202
   ```
