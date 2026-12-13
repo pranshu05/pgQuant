@@ -50,7 +50,9 @@ pub fn pgquant_log_return(p_t: f64, p_t_minus_1: f64) -> f64 {
 }
 
 /// Takes a price series query and computes log returns per symbol over time.
-/// The query must return (symbol text, date date, price double precision) ordered by symbol and date.
+/// The query must return (symbol text, date date, price double precision).
+/// Rows are sorted by symbol and date before the walk, so the result does not
+/// depend on the ORDER BY clause of the supplied query.
 #[pg_extern]
 pub fn pgquant_log_returns(
     query: &str,
@@ -100,7 +102,9 @@ pub fn pgquant_simple_return(p_t: f64, p_t_minus_1: f64) -> f64 {
 }
 
 /// Takes a price series query and computes simple returns per symbol over time.
-/// The query must return (symbol text, date date, price double precision) ordered by symbol and date.
+/// The query must return (symbol text, date date, price double precision).
+/// Rows are sorted by symbol and date before the walk, so the result does not
+/// depend on the ORDER BY clause of the supplied query.
 #[pg_extern]
 pub fn pgquant_simple_returns(
     query: &str,
