@@ -53,8 +53,10 @@ pub fn compute_beta(asset: &[f64], benchmark: &[f64]) -> Result<f64, &'static st
     compute_beta_alpha_stats(asset, benchmark).map(|(_, _, beta)| beta)
 }
 
-/// Standalone mathematical computation for Jensen's alpha vs a benchmark.
-/// `alpha = mean(asset) - beta * mean(benchmark)`, per-period.
+/// Standalone mathematical computation for the per-period regression
+/// intercept against a benchmark.
+/// `alpha = mean(asset) - beta * mean(benchmark)`. This equals Jensen's alpha
+/// only when both series are excess returns over the risk-free rate.
 pub fn compute_alpha(asset: &[f64], benchmark: &[f64]) -> Result<f64, &'static str> {
     compute_beta_alpha_stats(asset, benchmark)
         .map(|(mean_asset, mean_benchmark, beta)| mean_asset - beta * mean_benchmark)
@@ -62,17 +64,19 @@ pub fn compute_alpha(asset: &[f64], benchmark: &[f64]) -> Result<f64, &'static s
 
 /// Computes the beta of an asset's return series against a benchmark's
 /// return series: `beta = cov(asset, benchmark) / var(benchmark)`.
-/// The two arrays must have the same length, and the benchmark must have
-/// non-zero variance.
+/// The two arrays must have the same length and be aligned one-to-one by
+/// date, and the benchmark must have non-zero variance.
 #[pg_extern]
 pub fn pgquant_beta(asset_returns: Vec<f64>, benchmark_returns: Vec<f64>) -> f64 {
     compute_beta(&asset_returns, &benchmark_returns).unwrap_or_else(|e| pgrx::error!("{}", e))
 }
 
-/// Computes Jensen's alpha of an asset's return series against a benchmark's
-/// return series: `alpha = mean(asset) - beta * mean(benchmark)`, expressed
-/// per period. The two arrays must have the same length, and the benchmark
-/// must have non-zero variance.
+/// Computes the per-period regression intercept of an asset's return series
+/// on a benchmark's return series:
+/// `alpha = mean(asset) - beta * mean(benchmark)`.
+/// The two arrays must have the same length and be aligned one-to-one by
+/// date, and the benchmark must have non-zero variance. This equals Jensen's
+/// alpha only when both series are excess returns over the risk-free rate.
 #[pg_extern]
 pub fn pgquant_alpha(asset_returns: Vec<f64>, benchmark_returns: Vec<f64>) -> f64 {
     compute_alpha(&asset_returns, &benchmark_returns).unwrap_or_else(|e| pgrx::error!("{}", e))

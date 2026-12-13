@@ -99,13 +99,14 @@ Computes the Student-t Expected Shortfall, the expected loss in the lower tail b
 
 ## Beta and Alpha vs a Benchmark
 
-`pgQuant` can measure a return series against a benchmark (e.g. a market index). Beta is the ordinary least-squares slope of the asset's returns on the benchmark's returns, and Jensen's alpha is the per-period excess return the beta relationship does not explain.
+`pgQuant` can measure a return series against a benchmark (e.g. a market index). Beta is the ordinary least-squares slope of the asset's returns on the benchmark's returns, and alpha is the per-period intercept of that regression — Jensen's alpha when both series are excess returns over the risk-free rate.
 
 ### `pgquant_beta(asset_returns DOUBLE PRECISION[], benchmark_returns DOUBLE PRECISION[])`
 Computes `beta = cov(asset, benchmark) / var(benchmark)`, using the sample covariance and sample variance (the sample-size factors cancel, matching `stddev_samp` conventions in plain SQL).
 - **Arguments:**
-  - `asset_returns`: Array of finite asset returns.
-  - `benchmark_returns`: Array of finite benchmark returns, same length as `asset_returns`, with non-zero variance.
+  - `asset_returns`: Array of finite asset returns, in date order.
+  - `benchmark_returns`: Array of finite benchmark returns, aligned one-to-one by date with `asset_returns` — element *i* of both arrays must be the same trading day — and with non-zero variance.
+- **Date alignment:** the function receives only the two arrays, so mismatched dates cannot be detected. Build both arrays from a single date join (see the example under `pgquant_alpha` below) instead of aggregating each table separately.
 - **Returns:** `DOUBLE PRECISION` — the beta coefficient.
 - **Example:**
   ```sql
@@ -117,23 +118,30 @@ Computes `beta = cov(asset, benchmark) / var(benchmark)`, using the sample covar
   ```
 
 ### `pgquant_alpha(asset_returns DOUBLE PRECISION[], benchmark_returns DOUBLE PRECISION[])`
-Computes Jensen's alpha: `alpha = mean(asset) - beta * mean(benchmark)`, expressed per period (the same period as the input returns).
+Computes the per-period regression intercept: `alpha = mean(asset) - beta * mean(benchmark)`. With raw returns this is the regression intercept, not Jensen's alpha — it equals Jensen's alpha only when both series are excess returns over the risk-free rate, otherwise the risk-free component `rf * (1 - beta)` is missing. Pass excess returns (`ret - rf`) if you want Jensen's alpha.
 - **Arguments:**
-  - `asset_returns`: Array of finite asset returns.
-  - `benchmark_returns`: Array of finite benchmark returns, same length as `asset_returns`, with non-zero variance.
-- **Returns:** `DOUBLE PRECISION` — the per-period alpha.
+  - `asset_returns`: Array of finite asset returns, in date order.
+  - `benchmark_returns`: Array of finite benchmark returns, aligned one-to-one by date with `asset_returns` — element *i* of both arrays must be the same trading day — and with non-zero variance.
+- **Returns:** `DOUBLE PRECISION` — the per-period regression intercept.
 - **Example:**
   ```sql
-  -- Build the arrays from two tables, aligned on date.
+  -- Pair the two series on date FIRST, then aggregate, so element i of both
+  -- arrays is the same trading day. Dates present in only one table are dropped.
+  WITH aligned AS (
+      SELECT a.date, a.ret AS asset_ret, b.ret AS benchmark_ret
+      FROM asset_rets AS a
+      JOIN bench_rets AS b USING (date)
+  )
   SELECT
       pgquant_beta(
-          asset_returns => (SELECT array_agg(ret ORDER BY date) FROM asset_rets),
-          benchmark_returns => (SELECT array_agg(ret ORDER BY date) FROM bench_rets)
+          asset_returns     => array_agg(asset_ret     ORDER BY date),
+          benchmark_returns => array_agg(benchmark_ret ORDER BY date)
       ) AS beta,
       pgquant_alpha(
-          asset_returns => (SELECT array_agg(ret ORDER BY date) FROM asset_rets),
-          benchmark_returns => (SELECT array_agg(ret ORDER BY date) FROM bench_rets)
-      ) AS alpha;
+          asset_returns     => array_agg(asset_ret     ORDER BY date),
+          benchmark_returns => array_agg(benchmark_ret ORDER BY date)
+      ) AS alpha
+  FROM aligned;
   ```
 
 ## Maximum Drawdown
