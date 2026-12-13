@@ -97,6 +97,53 @@ Computes the Student-t Expected Shortfall, the expected loss in the lower tail b
   SELECT pgquant_es_t(mean => 0.001, stddev => 0.015, dof => 5.0, confidence => 0.95) AS es_95_t;
   ```
 
+## Beta and Alpha vs a Benchmark
+
+`pgQuant` can measure a return series against a benchmark (e.g. a market index). Beta is the ordinary least-squares slope of the asset's returns on the benchmark's returns, and alpha is the per-period intercept of that regression — Jensen's alpha when both series are excess returns over the risk-free rate.
+
+### `pgquant_beta(asset_returns DOUBLE PRECISION[], benchmark_returns DOUBLE PRECISION[])`
+Computes `beta = cov(asset, benchmark) / var(benchmark)`, using the sample covariance and sample variance (the sample-size factors cancel, matching `stddev_samp` conventions in plain SQL).
+- **Arguments:**
+  - `asset_returns`: Array of finite asset returns, in date order.
+  - `benchmark_returns`: Array of finite benchmark returns, aligned one-to-one by date with `asset_returns` — element *i* of both arrays must be the same trading day — and with non-zero variance.
+- **Date alignment:** the function receives only the two arrays, so mismatched dates cannot be detected. Build both arrays from a single date join (see the example under `pgquant_alpha` below) instead of aggregating each table separately.
+- **Returns:** `DOUBLE PRECISION` — the beta coefficient.
+- **Example:**
+  ```sql
+  -- Asset returns are exactly 2x the benchmark returns, so beta = 2.0.
+  SELECT pgquant_beta(
+      asset_returns => ARRAY[0.02, -0.04, 0.06]::DOUBLE PRECISION[],
+      benchmark_returns => ARRAY[0.01, -0.02, 0.03]::DOUBLE PRECISION[]
+  ) AS beta;
+  ```
+
+### `pgquant_alpha(asset_returns DOUBLE PRECISION[], benchmark_returns DOUBLE PRECISION[])`
+Computes the per-period regression intercept: `alpha = mean(asset) - beta * mean(benchmark)`. With raw returns this is the regression intercept, not Jensen's alpha — it equals Jensen's alpha only when both series are excess returns over the risk-free rate, otherwise the risk-free component `rf * (1 - beta)` is missing. Pass excess returns (`ret - rf`) if you want Jensen's alpha.
+- **Arguments:**
+  - `asset_returns`: Array of finite asset returns, in date order.
+  - `benchmark_returns`: Array of finite benchmark returns, aligned one-to-one by date with `asset_returns` — element *i* of both arrays must be the same trading day — and with non-zero variance.
+- **Returns:** `DOUBLE PRECISION` — the per-period regression intercept.
+- **Example:**
+  ```sql
+  -- Pair the two series on date FIRST, then aggregate, so element i of both
+  -- arrays is the same trading day. Dates present in only one table are dropped.
+  WITH aligned AS (
+      SELECT a.date, a.ret AS asset_ret, b.ret AS benchmark_ret
+      FROM asset_rets AS a
+      JOIN bench_rets AS b USING (date)
+  )
+  SELECT
+      pgquant_beta(
+          asset_returns     => array_agg(asset_ret     ORDER BY date),
+          benchmark_returns => array_agg(benchmark_ret ORDER BY date)
+      ) AS beta,
+      pgquant_alpha(
+          asset_returns     => array_agg(asset_ret     ORDER BY date),
+          benchmark_returns => array_agg(benchmark_ret ORDER BY date)
+      ) AS alpha
+  FROM aligned;
+  ```
+
 ## Maximum Drawdown
 
 Maximum drawdown is the worst peak-to-trough loss of a cumulative return path. It complements VaR and ES, which describe the return distribution and ignore the order of returns.
