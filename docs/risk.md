@@ -97,6 +97,45 @@ Computes the Student-t Expected Shortfall, the expected loss in the lower tail b
   SELECT pgquant_es_t(mean => 0.001, stddev => 0.015, dof => 5.0, confidence => 0.95) AS es_95_t;
   ```
 
+## Beta and Alpha vs a Benchmark
+
+`pgQuant` can measure a return series against a benchmark (e.g. a market index). Beta is the ordinary least-squares slope of the asset's returns on the benchmark's returns, and Jensen's alpha is the per-period excess return the beta relationship does not explain.
+
+### `pgquant_beta(asset_returns DOUBLE PRECISION[], benchmark_returns DOUBLE PRECISION[])`
+Computes `beta = cov(asset, benchmark) / var(benchmark)`, using the sample covariance and sample variance (the sample-size factors cancel, matching `stddev_samp` conventions in plain SQL).
+- **Arguments:**
+  - `asset_returns`: Array of finite asset returns.
+  - `benchmark_returns`: Array of finite benchmark returns, same length as `asset_returns`, with non-zero variance.
+- **Returns:** `DOUBLE PRECISION` — the beta coefficient.
+- **Example:**
+  ```sql
+  -- Asset returns are exactly 2x the benchmark returns, so beta = 2.0.
+  SELECT pgquant_beta(
+      asset_returns => ARRAY[0.02, -0.04, 0.06]::DOUBLE PRECISION[],
+      benchmark_returns => ARRAY[0.01, -0.02, 0.03]::DOUBLE PRECISION[]
+  ) AS beta;
+  ```
+
+### `pgquant_alpha(asset_returns DOUBLE PRECISION[], benchmark_returns DOUBLE PRECISION[])`
+Computes Jensen's alpha: `alpha = mean(asset) - beta * mean(benchmark)`, expressed per period (the same period as the input returns).
+- **Arguments:**
+  - `asset_returns`: Array of finite asset returns.
+  - `benchmark_returns`: Array of finite benchmark returns, same length as `asset_returns`, with non-zero variance.
+- **Returns:** `DOUBLE PRECISION` — the per-period alpha.
+- **Example:**
+  ```sql
+  -- Build the arrays from two tables, aligned on date.
+  SELECT
+      pgquant_beta(
+          asset_returns => (SELECT array_agg(ret ORDER BY date) FROM asset_rets),
+          benchmark_returns => (SELECT array_agg(ret ORDER BY date) FROM bench_rets)
+      ) AS beta,
+      pgquant_alpha(
+          asset_returns => (SELECT array_agg(ret ORDER BY date) FROM asset_rets),
+          benchmark_returns => (SELECT array_agg(ret ORDER BY date) FROM bench_rets)
+      ) AS alpha;
+  ```
+
 ## Maximum Drawdown
 
 Maximum drawdown is the worst peak-to-trough loss of a cumulative return path. It complements VaR and ES, which describe the return distribution and ignore the order of returns.
