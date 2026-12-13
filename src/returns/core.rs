@@ -62,9 +62,15 @@ pub fn pgquant_log_returns(
         name!(log_return, f64),
     ),
 > {
-    let timeseries = fetch_timeseries(query).unwrap_or_else(|e| {
+    let mut timeseries = fetch_timeseries(query).unwrap_or_else(|e| {
         pgrx::error!("Failed to fetch timeseries: {}", e);
     });
+
+    // The per-symbol return walk expects rows grouped by symbol and sorted
+    // by date ascending. Sort here so the caller's ORDER BY cannot silently
+    // change the computed values or drop rows for interleaved panels, the
+    // same way pgquant_rolling_vol prepares its input.
+    timeseries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
 
     if timeseries.is_empty() {
         return pgrx::iter::TableIterator::new(Vec::new());
@@ -106,9 +112,15 @@ pub fn pgquant_simple_returns(
         name!(simple_return, f64),
     ),
 > {
-    let timeseries = fetch_timeseries(query).unwrap_or_else(|e| {
+    let mut timeseries = fetch_timeseries(query).unwrap_or_else(|e| {
         pgrx::error!("Failed to fetch timeseries: {}", e);
     });
+
+    // The per-symbol return walk expects rows grouped by symbol and sorted
+    // by date ascending. Sort here so the caller's ORDER BY cannot silently
+    // change the computed values or drop rows for interleaved panels, the
+    // same way pgquant_rolling_vol prepares its input.
+    timeseries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
 
     if timeseries.is_empty() {
         return pgrx::iter::TableIterator::new(Vec::new());
@@ -252,6 +264,69 @@ mod tests {
         // MSFT 2026-10-02 return: ln(295/300)
         assert_eq!(results[2].0, "MSFT");
         assert!((results[2].2 - (295.0_f64 / 300.0_f64).ln()).abs() < 1e-6);
+    }
+
+    #[pg_test]
+    fn test_pgquant_log_returns_ignores_query_order() {
+        // Rows are inserted in reverse date order on purpose. The function must
+        // sort by (symbol, date) itself, so the result has to match the forward
+        // series no matter what ORDER BY the caller used.
+        Spi::run(
+            "CREATE TEMP TABLE order_prices (symbol text, date date, price double precision);",
+        )
+        .unwrap();
+        Spi::run(
+            "INSERT INTO order_prices VALUES
+            ('AAPL', '2026-01-04', 110.0),
+            ('AAPL', '2026-01-03', 103.0),
+            ('AAPL', '2026-01-02', 105.0),
+            ('AAPL', '2026-01-01', 100.0);",
+        )
+        .unwrap();
+
+        let query = "SELECT symbol, date, price FROM order_prices";
+        let results: Vec<_> = pgquant_log_returns(query).collect();
+
+        assert_eq!(results.len(), 3);
+        assert!((results[0].2 - (105.0_f64 / 100.0_f64).ln()).abs() < 1e-12);
+        assert!((results[1].2 - (103.0_f64 / 105.0_f64).ln()).abs() < 1e-12);
+        assert!((results[2].2 - (110.0_f64 / 103.0_f64).ln()).abs() < 1e-12);
+    }
+
+    #[pg_test]
+    fn test_pgquant_simple_returns_interleaved_panel() {
+        // Two symbols interleaved by date. Before the sort fix no two adjacent
+        // rows shared a symbol and the function returned an empty set.
+        Spi::run(
+            "CREATE TEMP TABLE panel_prices (symbol text, date date, price double precision);",
+        )
+        .unwrap();
+        Spi::run(
+            "INSERT INTO panel_prices VALUES
+            ('AAPL', '2026-01-01', 100.0),
+            ('MSFT', '2026-01-01', 300.0),
+            ('AAPL', '2026-01-02', 105.0),
+            ('MSFT', '2026-01-02', 297.0),
+            ('AAPL', '2026-01-03', 103.0),
+            ('MSFT', '2026-01-03', 303.0);",
+        )
+        .unwrap();
+
+        let query = "SELECT symbol, date, price FROM panel_prices ORDER BY date, symbol";
+        let results: Vec<_> = pgquant_simple_returns(query).collect();
+
+        // Three prices per symbol yield two returns each.
+        assert_eq!(results.len(), 4);
+
+        // Sorted by (symbol, date): AAPL first, then MSFT.
+        assert_eq!(results[0].0, "AAPL");
+        assert!((results[0].2 - 0.05).abs() < 1e-12);
+        assert_eq!(results[1].0, "AAPL");
+        assert!((results[1].2 - (103.0_f64 - 105.0) / 105.0).abs() < 1e-12);
+        assert_eq!(results[2].0, "MSFT");
+        assert!((results[2].2 - (297.0_f64 - 300.0) / 300.0).abs() < 1e-12);
+        assert_eq!(results[3].0, "MSFT");
+        assert!((results[3].2 - (303.0_f64 - 297.0) / 297.0).abs() < 1e-12);
     }
 
     #[pg_test]
