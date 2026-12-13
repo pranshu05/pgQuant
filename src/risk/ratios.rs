@@ -106,6 +106,65 @@ pub fn pgquant_sortino(returns: Vec<f64>, risk_free: f64, periods_per_year: i32)
     compute_sortino(&returns, risk_free, periods_per_year).unwrap_or_else(|e| pgrx::error!("{}", e))
 }
 
+/// Validates a return series for the Calmar ratio: at least two finite
+/// observations, no return below `-1.0` (the wealth index would go negative),
+/// and a positive annualization factor.
+fn validate_calmar_inputs(returns: &[f64], periods_per_year: i32) -> Result<(), &'static str> {
+    if returns.is_empty() {
+        return Err("Returns array cannot be empty");
+    }
+    if returns.len() < 2 {
+        return Err("Returns array must contain at least 2 observations");
+    }
+    if returns.iter().any(|&r| r.is_nan() || r.is_infinite()) {
+        return Err("Returns array cannot contain NaN or infinite values");
+    }
+    if returns.iter().any(|&r| r < -1.0) {
+        return Err("Returns must be >= -1.0 (a loss of more than 100% is not possible)");
+    }
+    if periods_per_year <= 0 {
+        return Err("Periods per year must be a positive integer");
+    }
+    Ok(())
+}
+
+/// Standalone mathematical computation for the Calmar ratio: the annualized
+/// return divided by the maximum drawdown of the same wealth index.
+/// `annualized = W_n^(periods_per_year / n) - 1` with `W_i = W_{i-1}(1 + r_i)`,
+/// and the denominator is the same `max_i (1 - W_i / peak_i)` that
+/// `pgquant_max_drawdown` returns.
+pub fn compute_calmar(returns: &[f64], periods_per_year: i32) -> Result<f64, &'static str> {
+    validate_calmar_inputs(returns, periods_per_year)?;
+
+    let mut wealth = 1.0_f64;
+    for &r in returns {
+        wealth *= 1.0 + r;
+    }
+    if !wealth.is_finite() {
+        return Err("Wealth index overflowed while annualizing the return");
+    }
+
+    let periods = returns.len() as f64;
+    let annualized_return = wealth.powf(periods_per_year as f64 / periods) - 1.0;
+
+    let max_drawdown = crate::risk::drawdown::compute_max_drawdown(returns)?;
+    if max_drawdown <= 0.0 {
+        return Err("Calmar ratio is undefined: the return series has no drawdown");
+    }
+
+    Ok(annualized_return / max_drawdown)
+}
+
+/// Computes the Calmar ratio of a return series: the annualized (geometric)
+/// return divided by the maximum drawdown of the same wealth index.
+/// `periods_per_year` annualizes the return (252 for daily equity data).
+/// There is no risk-free-rate parameter; the ratio uses total return, as in
+/// the classic definition.
+#[pg_extern]
+pub fn pgquant_calmar(returns: Vec<f64>, periods_per_year: i32) -> f64 {
+    compute_calmar(&returns, periods_per_year).unwrap_or_else(|e| pgrx::error!("{}", e))
+}
+
 #[cfg(test)]
 mod unit_tests {
     use super::*;
@@ -194,6 +253,56 @@ mod unit_tests {
         assert!(compute_sortino(&[0.01, -0.02], 0.0, 0).is_err());
         assert!(compute_sortino(&[0.01, -0.02], 0.0, -1).is_err());
     }
+
+    // Calmar worked example: returns = [0.10, -0.10, 0.20, 0.05]
+    //   wealth: 1.10 -> 0.99 -> 1.188 -> 1.2474
+    //   worst drawdown: the path falls from 1.10 to 0.99, so 1 - 0.99/1.10 = 0.10
+    //   with periods_per_year = 4 (the series is one year of quarterly data)
+    //   annualized return = 1.2474 - 1 = 0.2474
+    //   Calmar = 0.2474 / 0.10 = 2.474
+    fn calmar_example() -> Vec<f64> {
+        vec![0.10, -0.10, 0.20, 0.05]
+    }
+
+    #[test]
+    fn test_calmar_hand_computed() {
+        let calmar = compute_calmar(&calmar_example(), 4).unwrap();
+        assert!((calmar - 2.4740000000000033).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_calmar_annualizes_geometrically() {
+        // Two periods per year instead of four: 1.2474^(2/4) - 1
+        // = 0.11687062813917715, over the same 0.10 drawdown.
+        let calmar = compute_calmar(&calmar_example(), 2).unwrap();
+        assert!((calmar - 1.1687062813917717).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_calmar_total_loss() {
+        // A -100% return wipes out the wealth index: drawdown 1, annualized
+        // return -100%, so the ratio is -1 whatever the annualization.
+        let calmar = compute_calmar(&[0.10, -1.0], 252).unwrap();
+        assert!((calmar + 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_calmar_zero_drawdown_errors() {
+        // A monotonically rising path never falls below a peak.
+        assert!(compute_calmar(&[0.01, 0.02, 0.03], 252).is_err());
+    }
+
+    #[test]
+    fn test_calmar_validation() {
+        assert!(compute_calmar(&[], 252).is_err());
+        assert!(compute_calmar(&[0.01], 252).is_err());
+        assert!(compute_calmar(&[f64::NAN, 0.01], 252).is_err());
+        assert!(compute_calmar(&[0.01, f64::NEG_INFINITY], 252).is_err());
+        // A loss of more than 100% would make the wealth index negative.
+        assert!(compute_calmar(&[0.01, -1.5], 252).is_err());
+        assert!(compute_calmar(&[0.01, 0.02], 0).is_err());
+        assert!(compute_calmar(&[0.01, 0.02], -12).is_err());
+    }
 }
 
 #[cfg(feature = "pg_test")]
@@ -232,5 +341,21 @@ mod tests {
     #[pg_test(error = "Periods per year must be a positive integer")]
     fn test_pg_quant_sortino_bad_periods_errors() {
         pgquant_sortino(vec![0.01, -0.02], 0.0, 0);
+    }
+
+    #[pg_test]
+    fn test_pg_quant_calmar() {
+        let calmar = pgquant_calmar(vec![0.10, -0.10, 0.20, 0.05], 4);
+        assert!((calmar - 2.4740000000000033).abs() < 1e-12);
+    }
+
+    #[pg_test(error = "Calmar ratio is undefined: the return series has no drawdown")]
+    fn test_pg_quant_calmar_zero_drawdown_errors() {
+        pgquant_calmar(vec![0.01, 0.02, 0.03], 252);
+    }
+
+    #[pg_test(error = "Returns must be >= -1.0 (a loss of more than 100% is not possible)")]
+    fn test_pg_quant_calmar_invalid_return_errors() {
+        pgquant_calmar(vec![0.01, -1.5], 252);
     }
 }
