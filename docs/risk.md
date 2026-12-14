@@ -161,3 +161,47 @@ Computes the maximum drawdown of a simple-return series. A wealth index is built
   ) AS max_drawdown;
   -- ≈ 0.202
   ```
+
+## Performance Ratios
+
+Sharpe and Sortino measure how much excess return a series earns per unit of risk. Both take `risk_free` **per period** — the same period as the returns, so a daily rate for daily data — and annualize by multiplying the per-period ratio by `sqrt(periods_per_year)`.
+
+### `pgquant_sharpe(returns DOUBLE PRECISION[], risk_free DOUBLE PRECISION, periods_per_year INTEGER)`
+Computes `sharpe = (mean(returns) - risk_free) / stddev_samp(returns) * sqrt(periods_per_year)`.
+- **Dispersion:** the **sample** standard deviation (`n - 1`), matching PostgreSQL's `stddev_samp`, so the value can be reproduced in plain SQL: `(avg(r) - risk_free) / stddev_samp(r) * sqrt(252)`.
+- **Arguments:**
+  - `returns`: Array of finite returns, at least 2 observations, in date order.
+  - `risk_free`: Per-period risk-free rate on the same scale as `returns` (`0.0002` for roughly 5% a year on daily data, not `0.05`).
+  - `periods_per_year`: Annualization factor: `252` for daily equity data, `12` for monthly, `1` for the un-annualized ratio.
+- **Returns:** `DOUBLE PRECISION` — the annualized Sharpe ratio.
+- **Errors:** raises an error on an empty array, fewer than 2 observations, NaN or infinite returns, a non-finite `risk_free`, `periods_per_year <= 0`, and zero standard deviation (e.g. a constant series).
+- **Example:**
+  ```sql
+  -- mean = 0.01, risk_free = 0.005, sample stddev ≈ 0.0182574
+  SELECT pgquant_sharpe(
+      returns => ARRAY[0.02, -0.01, 0.03, 0.00]::DOUBLE PRECISION[],
+      risk_free => 0.005,
+      periods_per_year => 252
+  ) AS sharpe;
+  -- ≈ 4.3474
+  ```
+
+### `pgquant_sortino(returns DOUBLE PRECISION[], risk_free DOUBLE PRECISION, periods_per_year INTEGER)`
+Computes `sortino = (mean(returns) - risk_free) / downside_dev * sqrt(periods_per_year)`, where `downside_dev = sqrt(mean(min(returns - risk_free, 0)^2))`.
+- **Downside deviation:** only returns below `risk_free` contribute (returns above it contribute `0`), and the mean is taken over **all** observations (divide by `n`, no `n - 1` correction). It is therefore not the same dispersion measure as the Sharpe denominator; Sortino only penalises downside volatility.
+- **Arguments:** same as `pgquant_sharpe`.
+- **Returns:** `DOUBLE PRECISION` — the annualized Sortino ratio.
+- **Errors:** raises an error on the same inputs as `pgquant_sharpe`, and additionally when no return falls below `risk_free` (zero downside deviation, so the ratio is undefined).
+- **Example:**
+  ```sql
+  -- Same series: shortfalls below 0.005 are [-0.015, -0.005], so
+  -- downside_dev = sqrt(2.5e-4 / 4) ≈ 0.0079057
+  SELECT pgquant_sortino(
+      returns => ARRAY[0.02, -0.01, 0.03, 0.00]::DOUBLE PRECISION[],
+      risk_free => 0.005,
+      periods_per_year => 252
+  ) AS sortino;
+  -- ≈ 10.0399
+  ```
+
+Annualizing with `sqrt(periods_per_year)` is the standard convention for ratios, and is not the same as compounding a return with `pgquant_annualize_simple`.
