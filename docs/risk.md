@@ -122,6 +122,77 @@ Runs a query that returns `(symbol TEXT, date DATE, return DOUBLE PRECISION)` �
   );
   ```
 
+## VaR Backtesting
+
+A VaR model is only useful if it holds up out of sample. `pgquant_var_backtest` takes a series of VaR forecasts and the returns they were meant to cover, and reports Kupiec's unconditional coverage test, Christoffersen's independence test and their combination as conditional coverage.
+
+### `pgquant_var_backtest(returns DOUBLE PRECISION[], var_forecast DOUBLE PRECISION[], confidence DOUBLE PRECISION)`
+`returns[i]` and `var_forecast[i]` describe the same period. `var_forecast` is a **positive loss magnitude**, exactly what the VaR functions return, and an **exception** is `returns[i] < -var_forecast[i]` (strictly less than).
+
+With `n` observations, `x` exceptions and `p = 1 - confidence`:
+
+- **Unconditional coverage (Kupiec):** `LR_uc = -2 [ (n-x) ln(1-p) + x ln(p) - (n-x) ln(1 - x/n) - x ln(x/n) ]`, chi-squared with 1 degree of freedom. It asks whether the exception rate matches the rate the confidence level implies.
+- **Independence (Christoffersen):** counts the transitions `n00, n01, n10, n11` of the exception sequence, estimates `pi01 = n01/(n00+n01)` and `pi11 = n11/(n10+n11)`, and computes `LR_ind = -2 [ (n00+n10) ln(1 - x/n) + (n01+n11) ln(x/n) - n00 ln(1-pi01) - n01 ln(pi01) - n10 ln(1-pi11) - n11 ln(pi11) ]`, chi-squared with 1 degree of freedom. It asks whether exceptions cluster: a model that breaches in runs is worse than one that breaches independently.
+- **Conditional coverage:** `LR_cc = LR_uc + LR_ind`, chi-squared with 2 degrees of freedom.
+
+Each `p_*` column is the upper-tail p-value of its statistic. A small p-value (below `0.05`, say) rejects the model at that level: `p_uc` means the exception rate is wrong, `p_ind` means exceptions are clustered, and `p_cc` means either or both.
+
+- **Arguments:**
+  - `returns`: finite per-period returns, in date order.
+  - `var_forecast`: finite positive loss magnitudes for the same periods, same length as `returns`.
+  - `confidence`: the confidence level the forecasts were built at, strictly between 0 and 1.
+- **Returns:** one row `TABLE(n_obs INTEGER, n_exceptions INTEGER, exception_rate DOUBLE PRECISION, expected_rate DOUBLE PRECISION, lr_uc DOUBLE PRECISION, p_uc DOUBLE PRECISION, lr_ind DOUBLE PRECISION, p_ind DOUBLE PRECISION, lr_cc DOUBLE PRECISION, p_cc DOUBLE PRECISION)`, where `exception_rate = x/n` and `expected_rate = 1 - confidence`.
+- **NULLs:** `x = 0` or `x = n` makes `LR_uc` undefined (a logarithm of zero), so `lr_uc` and `p_uc` are NULL. `LR_ind` is also undefined when there is no transition out of an exception — no exceptions, all exceptions, or a single exception on the last observation — so `lr_ind` and `p_ind` are NULL. `lr_cc` and `p_cc` are NULL whenever either component is.
+- **Errors:** empty input, mismatched lengths, NaN or infinite values in either array, and confidence outside `(0, 1)`.
+- **Example:**
+  ```sql
+  -- 250 daily returns with 10 exceptions against a constant 2% VaR forecast.
+  WITH data AS (
+      SELECT array_agg((CASE WHEN i IN (10,11,50,51,90,91,130,131,170,171)
+                             THEN -0.03 ELSE 0.0 END)::DOUBLE PRECISION
+                       ORDER BY i) AS returns,
+             array_agg(0.02::DOUBLE PRECISION ORDER BY i) AS var_forecast
+      FROM generate_series(1, 250) AS i
+  )
+  SELECT b.n_obs, b.n_exceptions, b.exception_rate, b.expected_rate,
+         b.p_uc, b.p_ind, b.p_cc
+  FROM data, LATERAL pgquant_var_backtest(returns, var_forecast, 0.95) b;
+  -- n_obs 250, n_exceptions 10, exception_rate 0.04, expected_rate 0.05
+  -- p_uc 0.4529 (rate is fine), p_ind 3.6e-06 (exceptions cluster),
+  -- p_cc 1.6e-05 (reject at 5%)
+  ```
+
+To compare two models on real data, build both forecast series out of sample and backtest each. This example forecasts the return on each date from the 250 returns before it:
+
+```sql
+WITH forecasts AS (
+    SELECT date, ret, hist_var, gauss_var
+    FROM (
+        SELECT date, ret,
+               pgquant_var_historical(array_agg(ret) OVER w, 0.95) AS hist_var,
+               pgquant_var_gaussian(avg(ret) OVER w, stddev_samp(ret) OVER w, 0.95) AS gauss_var,
+               count(*) OVER w AS n_window
+        FROM returns
+        WHERE symbol = 'AAPL'
+        WINDOW w AS (ORDER BY date ROWS BETWEEN 250 PRECEDING AND 1 PRECEDING)
+    ) s
+    WHERE n_window = 250
+), aligned AS (
+    SELECT array_agg(ret ORDER BY date) AS rets,
+           array_agg(hist_var ORDER BY date) AS hist_vars,
+           array_agg(gauss_var ORDER BY date) AS gauss_vars
+    FROM forecasts
+    WHERE hist_var IS NOT NULL AND gauss_var IS NOT NULL
+)
+SELECT 'historical' AS model, b.*
+FROM aligned, LATERAL pgquant_var_backtest(rets, hist_vars, 0.95) b
+UNION ALL
+SELECT 'gaussian', b.*
+FROM aligned, LATERAL pgquant_var_backtest(rets, gauss_vars, 0.95) b;
+```
+
+`pgquant_rolling_var_es` produces the same historical forecasts directly, so its output can be joined to realized returns instead of building the window with `array_agg`.
+
 ## Beta and Alpha vs a Benchmark
 
 `pgQuant` can measure a return series against a benchmark (e.g. a market index). Beta is the ordinary least-squares slope of the asset's returns on the benchmark's returns, and alpha is the per-period intercept of that regression — Jensen's alpha when both series are excess returns over the risk-free rate.
