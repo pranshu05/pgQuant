@@ -146,6 +146,12 @@ pub fn compute_calmar(returns: &[f64], periods_per_year: i32) -> Result<f64, &'s
 
     let periods = returns.len() as f64;
     let annualized_return = wealth.powf(periods_per_year as f64 / periods) - 1.0;
+    if !annualized_return.is_finite() {
+        return Err(
+            "Annualized return overflowed: the wealth index or periods_per_year is too large \
+             for this series",
+        );
+    }
 
     let max_drawdown = crate::risk::drawdown::compute_max_drawdown(returns)?;
     if max_drawdown <= 0.0 {
@@ -293,6 +299,20 @@ mod unit_tests {
     }
 
     #[test]
+    fn test_calmar_annualized_overflow_errors() {
+        // Four returns of 20.0 (a units bug: 20.0 stored instead of 0.20) give
+        // a finite wealth of 21^4 = 194,481, but 194,481^(252/4) = 194,481^63
+        // is about 10^333, beyond the f64 range. The guard on the annualized
+        // value must catch it before the zero-drawdown check.
+        let err = compute_calmar(&[20.0, 20.0, 20.0, 20.0], 252).unwrap_err();
+        assert_eq!(
+            err,
+            "Annualized return overflowed: the wealth index or periods_per_year is too large \
+             for this series"
+        );
+    }
+
+    #[test]
     fn test_calmar_validation() {
         assert!(compute_calmar(&[], 252).is_err());
         assert!(compute_calmar(&[0.01], 252).is_err());
@@ -357,5 +377,12 @@ mod tests {
     #[pg_test(error = "Returns must be >= -1.0 (a loss of more than 100% is not possible)")]
     fn test_pg_quant_calmar_invalid_return_errors() {
         pgquant_calmar(vec![0.01, -1.5], 252);
+    }
+
+    #[pg_test(
+        error = "Annualized return overflowed: the wealth index or periods_per_year is too large for this series"
+    )]
+    fn test_pg_quant_calmar_overflow_errors() {
+        pgquant_calmar(vec![20.0, 20.0, 20.0, 20.0], 252);
     }
 }

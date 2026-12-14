@@ -215,7 +215,7 @@ Computes `calmar = annualized_return / max_drawdown`, where both terms come from
   - `returns`: Array of finite returns, at least 2 observations, each at least `-1.0`, in date order.
   - `periods_per_year`: Annualization factor: `252` for daily equity data, `12` for monthly.
 - **Returns:** `DOUBLE PRECISION` — the annualized return per unit of maximum drawdown.
-- **Errors:** raises an error on an empty array, fewer than 2 observations, NaN or infinite returns, returns below `-1.0` (the wealth index would go negative), `periods_per_year <= 0`, and zero maximum drawdown (a path that never falls below a peak).
+- **Errors:** raises an error on an empty array, fewer than 2 observations, NaN or infinite returns, returns below `-1.0` (the wealth index would go negative), `periods_per_year <= 0`, zero maximum drawdown (a path that never falls below a peak), and an annualized return that overflows to infinity (a large wealth index combined with a large `periods_per_year / n` ratio).
 - **Example:**
   ```sql
   -- wealth 1.10 -> 0.99 -> 1.188 -> 1.2474, worst drawdown 0.10,
