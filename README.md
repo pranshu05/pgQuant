@@ -26,6 +26,7 @@ The inspiration for starting this project was the course I have taken currently,
   - Historical Value at Risk (VaR) & Expected Shortfall (ES)
   - Gaussian (parametric) VaR & ES
   - Student-t (parametric) VaR & ES
+  - Maximum Drawdown (worst peak-to-trough loss of a return series)
 - **[Volatility Models (docs/volatility.md)](docs/volatility.md):**
   - Rolling Volatility (configurable window)
   - Exponentially Weighted Moving Average (EWMA) Volatility
