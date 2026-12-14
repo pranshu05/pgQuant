@@ -1,7 +1,7 @@
 use pgrx::prelude::*;
 
-/// Standalone mathematical computation for maximum drawdown.
-pub fn compute_max_drawdown(returns: &[f64]) -> Result<f64, &'static str> {
+/// Validates a return series for maximum drawdown.
+pub fn validate_returns(returns: &[f64]) -> Result<(), &'static str> {
     if returns.is_empty() {
         return Err("Returns array cannot be empty");
     }
@@ -11,23 +11,58 @@ pub fn compute_max_drawdown(returns: &[f64]) -> Result<f64, &'static str> {
     if returns.iter().any(|&r| r < -1.0) {
         return Err("Returns must be >= -1.0 (a loss of more than 100% is not possible)");
     }
+    Ok(())
+}
 
-    let mut wealth = 1.0_f64;
-    let mut peak = 1.0_f64;
-    let mut max_dd = 0.0_f64;
+/// Running state for maximum drawdown: wealth index, running peak and worst drawdown.
+///
+/// Kept free of Postgres calls so the pure math can be unit tested; callers step
+/// it one return at a time and can check for interrupts between steps.
+pub struct DrawdownTracker {
+    wealth: f64,
+    peak: f64,
+    max_dd: f64,
+}
 
-    for &r in returns {
-        wealth *= 1.0 + r;
-        if wealth > peak {
-            peak = wealth;
-        }
-        let dd = 1.0 - wealth / peak;
-        if dd > max_dd {
-            max_dd = dd;
+impl DrawdownTracker {
+    pub fn new() -> Self {
+        Self {
+            wealth: 1.0,
+            peak: 1.0,
+            max_dd: 0.0,
         }
     }
 
-    Ok(max_dd)
+    pub fn update(&mut self, r: f64) {
+        self.wealth *= 1.0 + r;
+        if self.wealth > self.peak {
+            self.peak = self.wealth;
+        }
+        let dd = 1.0 - self.wealth / self.peak;
+        if dd > self.max_dd {
+            self.max_dd = dd;
+        }
+    }
+
+    pub fn max_drawdown(&self) -> f64 {
+        self.max_dd
+    }
+}
+
+impl Default for DrawdownTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Pure-Rust core of `pgquant_max_drawdown`, free of Postgres calls so it can be unit tested.
+pub fn compute_max_drawdown(returns: &[f64]) -> Result<f64, &'static str> {
+    validate_returns(returns)?;
+    let mut tracker = DrawdownTracker::new();
+    for &r in returns {
+        tracker.update(r);
+    }
+    Ok(tracker.max_drawdown())
 }
 
 /// Computes the maximum drawdown of a simple-return series.
@@ -43,7 +78,15 @@ pub fn compute_max_drawdown(returns: &[f64]) -> Result<f64, &'static str> {
 /// - A single return `r` gives `max(0, -r)`.
 #[pg_extern]
 pub fn pgquant_max_drawdown(returns: Vec<f64>) -> f64 {
-    compute_max_drawdown(&returns).unwrap_or_else(|e| pgrx::error!("{}", e))
+    if let Err(e) = validate_returns(&returns) {
+        pgrx::error!("{}", e);
+    }
+    let mut tracker = DrawdownTracker::new();
+    for &r in &returns {
+        pgrx::check_for_interrupts!();
+        tracker.update(r);
+    }
+    tracker.max_drawdown()
 }
 
 #[cfg(test)]
