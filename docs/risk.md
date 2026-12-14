@@ -164,7 +164,7 @@ Computes the maximum drawdown of a simple-return series. A wealth index is built
 
 ## Performance Ratios
 
-Sharpe and Sortino measure how much excess return a series earns per unit of risk. Both take `risk_free` **per period** — the same period as the returns, so a daily rate for daily data — and annualize by multiplying the per-period ratio by `sqrt(periods_per_year)`.
+Sharpe and Sortino measure how much excess return a series earns per unit of risk, while Calmar relates the annualized return to the maximum drawdown. The first two take `risk_free` **per period** — the same period as the returns, so a daily rate for daily data — and annualize by multiplying the per-period ratio by `sqrt(periods_per_year)`.
 
 ### `pgquant_sharpe(returns DOUBLE PRECISION[], risk_free DOUBLE PRECISION, periods_per_year INTEGER)`
 Computes `sharpe = (mean(returns) - risk_free) / stddev_samp(returns) * sqrt(periods_per_year)`.
@@ -204,4 +204,25 @@ Computes `sortino = (mean(returns) - risk_free) / downside_dev * sqrt(periods_pe
   -- ≈ 10.0399
   ```
 
-Annualizing with `sqrt(periods_per_year)` is the standard convention for ratios, and is not the same as compounding a return with `pgquant_annualize_simple`.
+Annualizing with `sqrt(periods_per_year)` is the standard convention for Sharpe and Sortino, and is not the same as compounding a return with `pgquant_annualize_simple`.
+
+### `pgquant_calmar(returns DOUBLE PRECISION[], periods_per_year INTEGER)`
+Computes `calmar = annualized_return / max_drawdown`, where both terms come from the same wealth index `W_i = W_{i-1} * (1 + r_i)`, `W_0 = 1`:
+- `annualized_return = W_n^(periods_per_year / n) - 1` — the **geometric** annualized return of the path, not the arithmetic mean compounded.
+- `max_drawdown = max_i (1 - W_i / max(W_0..=W_i))` — the same value `pgquant_max_drawdown` returns.
+- **No risk-free rate:** the classic Calmar ratio uses total return, so there is no `risk_free` argument (unlike Sharpe and Sortino).
+- **Arguments:**
+  - `returns`: Array of finite returns, at least 2 observations, each at least `-1.0`, in date order.
+  - `periods_per_year`: Annualization factor: `252` for daily equity data, `12` for monthly.
+- **Returns:** `DOUBLE PRECISION` — the annualized return per unit of maximum drawdown.
+- **Errors:** raises an error on an empty array, fewer than 2 observations, NaN or infinite returns, returns below `-1.0` (the wealth index would go negative), `periods_per_year <= 0`, zero maximum drawdown (a path that never falls below a peak), and an annualized return that overflows to infinity (a large wealth index combined with a large `periods_per_year / n` ratio).
+- **Example:**
+  ```sql
+  -- wealth 1.10 -> 0.99 -> 1.188 -> 1.2474, worst drawdown 0.10,
+  -- annualized return (4 periods = one year) 0.2474
+  SELECT pgquant_calmar(
+      returns => ARRAY[0.10, -0.10, 0.20, 0.05]::DOUBLE PRECISION[],
+      periods_per_year => 4
+  ) AS calmar;
+  -- ≈ 2.474
+  ```
