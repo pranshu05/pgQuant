@@ -97,6 +97,31 @@ Computes the Student-t Expected Shortfall, the expected loss in the lower tail b
   SELECT pgquant_es_t(mean => 0.001, stddev => 0.015, dof => 5.0, confidence => 0.95) AS es_95_t;
   ```
 
+## Rolling VaR and ES
+
+`pgquant_rolling_var_es` turns the whole-series historical VaR and ES into a daily series, which is what risk reporting and VaR backtesting need.
+
+### `pgquant_rolling_var_es(query TEXT, window INTEGER DEFAULT 250, confidence DOUBLE PRECISION DEFAULT 0.95)`
+Runs a query that returns `(symbol TEXT, date DATE, return DOUBLE PRECISION)` — the same contract as `pgquant_rolling_vol` — and emits one row per observation, starting at the `window`-th observation of each symbol. VaR and ES are computed over the window ending at that date, inclusive. Rows come out grouped by symbol in alphabetical order, each symbol in date order.
+- **Values:** identical to `pgquant_var_historical` and `pgquant_es_historical` applied to the same window, with the same conventions (positive loss magnitude, confidence strictly between 0 and 1).
+- **Window:** `window` must be greater than 1. A symbol with fewer than `window` observations produces no rows rather than an error.
+- **Arguments:**
+  - `query`: SQL returning `(symbol, date, return)`; rows may arrive in any order, since the function sorts them by symbol, then date.
+  - `window`: number of observations per window (250 is roughly one trading year).
+  - `confidence`: confidence level, as in the scalar functions.
+- **Returns:** `TABLE(symbol TEXT, date DATE, var DOUBLE PRECISION, es DOUBLE PRECISION)`.
+- **Errors:** `window <= 1`, confidence outside `(0, 1)`, and a NaN or infinite return inside any complete window (the same check the scalar functions do).
+- **Example:**
+  ```sql
+  -- One VaR/ES row per day from the 250th observation onward, per symbol.
+  SELECT *
+  FROM pgquant_rolling_var_es(
+      'SELECT symbol, date, ret FROM returns ORDER BY symbol, date',
+      250,
+      0.95
+  );
+  ```
+
 ## Beta and Alpha vs a Benchmark
 
 `pgQuant` can measure a return series against a benchmark (e.g. a market index). Beta is the ordinary least-squares slope of the asset's returns on the benchmark's returns, and alpha is the per-period intercept of that regression — Jensen's alpha when both series are excess returns over the risk-free rate.
