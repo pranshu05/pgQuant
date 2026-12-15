@@ -119,7 +119,7 @@ fn calculate_daily_factor_returns(
 }
 
 /// Constructs the Fama-French SMB factor return from a double-sort panel.
-/// Query must return (symbol TEXT, date DATE, return FLOAT, size_bucket INT, btm_bucket INT, weight FLOAT)
+/// Query must return (symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC, size_bucket INT, btm_bucket INT, weight DOUBLE PRECISION or NUMERIC)
 #[pg_extern]
 pub fn pgquant_construct_smb(
     query: &str,
@@ -136,7 +136,7 @@ pub fn pgquant_construct_smb(
 }
 
 /// Constructs the Fama-French HML factor return from a double-sort panel.
-/// Query must return (symbol TEXT, date DATE, return FLOAT, size_bucket INT, btm_bucket INT, weight FLOAT)
+/// Query must return (symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC, size_bucket INT, btm_bucket INT, weight DOUBLE PRECISION or NUMERIC)
 #[pg_extern]
 pub fn pgquant_construct_hml(
     query: &str,
@@ -153,7 +153,7 @@ pub fn pgquant_construct_hml(
 }
 
 /// Constructs both Fama-French SMB and HML factor returns in a single pass.
-/// Query must return (symbol TEXT, date DATE, return FLOAT, size_bucket INT, btm_bucket INT, weight FLOAT)
+/// Query must return (symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC, size_bucket INT, btm_bucket INT, weight DOUBLE PRECISION or NUMERIC)
 #[pg_extern]
 pub fn pgquant_construct_ff_factors(
     query: &str,
@@ -179,7 +179,7 @@ pub fn pgquant_construct_ff_factors(
 }
 
 /// Constructs the Fama-French WML (Momentum) factor return from a double-sort panel.
-/// Query must return (symbol TEXT, date DATE, return FLOAT, size_bucket INT, mom_bucket INT, weight FLOAT)
+/// Query must return (symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC, size_bucket INT, mom_bucket INT, weight DOUBLE PRECISION or NUMERIC)
 /// Momentum buckets should be 1 (Losers), 2 (Neutral), 3 (Winners).
 #[pg_extern]
 pub fn pgquant_construct_wml(
@@ -257,6 +257,32 @@ mod tests {
         let query = "SELECT symbol, date, ret, size, btm, weight FROM ff_test_multi";
         let result = pgquant_construct_ff_factors(query).unwrap();
         let rows: Vec<_> = result.collect();
+        assert_eq!(rows.len(), 1);
+        assert!((rows[0].1 - 0.0133333333333333).abs() < 1e-6);
+        assert!((rows[0].2 - 0.075).abs() < 1e-6);
+    }
+
+    #[pg_test]
+    fn test_pgquant_construct_ff_factors_numeric() {
+        Spi::run(
+            "CREATE TEMP TABLE ff_test_numeric
+                 (symbol text, date date, ret numeric, size int, btm int, weight numeric);",
+        )
+        .unwrap();
+        Spi::run(
+            "INSERT INTO ff_test_numeric VALUES
+                ('A', '2026-01-01', 0.10, 1, 3, 1.0),
+                ('B', '2026-01-01', 0.05, 1, 2, 1.0),
+                ('C', '2026-01-01', 0.02, 1, 1, 1.0),
+                ('D', '2026-01-01', 0.08, 2, 3, 1.0),
+                ('E', '2026-01-01', 0.04, 2, 2, 1.0),
+                ('F', '2026-01-01', 0.01, 2, 1, 1.0);",
+        )
+        .unwrap();
+
+        let query = "SELECT symbol, date, ret, size, btm, weight FROM ff_test_numeric";
+        let rows: Vec<_> = pgquant_construct_ff_factors(query).unwrap().collect();
+
         assert_eq!(rows.len(), 1);
         assert!((rows[0].1 - 0.0133333333333333).abs() < 1e-6);
         assert!((rows[0].2 - 0.075).abs() < 1e-6);

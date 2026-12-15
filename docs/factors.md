@@ -6,7 +6,7 @@ This module provides infrastructure to construct custom financial factors (like 
 Sorts and buckets stocks cross-sectionally for each date based on a characteristic value. This is the foundational plumbing for constructing Long-Short portfolios.
 
 - **Arguments:**
-  - `query`: A SQL query returning exactly `(symbol TEXT, date DATE, characteristic_value DOUBLE PRECISION)`.
+  - `query`: A SQL query returning exactly `(symbol TEXT, date DATE, characteristic_value DOUBLE PRECISION or NUMERIC)`.
   - `num_buckets`: The number of quantiles to divide the cross-section into (e.g. 2 for median split, 5 for quintiles, 10 for deciles).
 - **Returns:** A flattened table with columns `(symbol TEXT, date DATE, bucket INT)`.
 - **Note:** Bucket 1 always contains the lowest characteristic values, up to `num_buckets` for the highest values.
@@ -33,7 +33,7 @@ Sorts and buckets stocks cross-sectionally for each date based on a characterist
 Constructs the Fama-French SMB (Small Minus Big) factor return from a double-sort panel (Size and Book-to-Market). 
 
 - **Arguments:**
-  - `query`: A SQL query returning exactly `(symbol TEXT, date DATE, return DOUBLE PRECISION, size_bucket INT, btm_bucket INT, weight DOUBLE PRECISION)`.
+  - `query`: A SQL query returning exactly `(symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC, size_bucket INT, btm_bucket INT, weight DOUBLE PRECISION or NUMERIC)`.
     - `size_bucket`: 1 (Small) or 2 (Big).
     - `btm_bucket`: 1 (Growth), 2 (Neutral), or 3 (Value).
     - `weight`: The weight of the asset in the bucket (e.g. market cap for value-weighted, or `1.0` for equal-weighted).
@@ -85,7 +85,7 @@ Constructs the Fama-French HML (High Minus Low) factor return. It uses the exact
 Constructs the WML (Winners Minus Losers) momentum factor return. Similar to SMB and HML, it operates on a double-sort panel (Size and Momentum).
 
 - **Arguments:**
-  - `query`: A SQL query returning exactly `(symbol TEXT, date DATE, return DOUBLE PRECISION, size_bucket INT, mom_bucket INT, weight DOUBLE PRECISION)`.
+  - `query`: A SQL query returning exactly `(symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC, size_bucket INT, mom_bucket INT, weight DOUBLE PRECISION or NUMERIC)`.
     - `size_bucket`: 1 (Small) or 2 (Big).
     - `mom_bucket`: 1 (Losers), 2 (Neutral), or 3 (Winners).
     - `weight`: The weight of the asset in the bucket (e.g. market cap for value-weighted, or `1.0` for equal-weighted).
