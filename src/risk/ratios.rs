@@ -49,10 +49,10 @@ fn mean_and_m2(returns: &[f64]) -> (f64, f64) {
 /// Standalone mathematical computation for the annualized Sharpe ratio.
 /// `(mean(r) - risk_free) / stddev_samp(r) * sqrt(periods_per_year)`.
 ///
-/// The standard deviation is the sample one (`n - 1`), matching PostgreSQL's
-/// `stddev_samp`, so the result can be reproduced in plain SQL. It is
-/// accumulated with Welford's algorithm so a constant series has exactly zero
-/// dispersion.
+/// The standard deviation is the sample one (`n - 1`), the same definition as
+/// PostgreSQL's `stddev_samp`; Welford's algorithm accumulates it independently
+/// so the two agree up to floating-point rounding. A constant series has
+/// exactly zero dispersion.
 pub fn compute_sharpe(
     returns: &[f64],
     risk_free: f64,
