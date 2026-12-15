@@ -264,7 +264,7 @@ Sharpe and Sortino measure how much excess return a series earns per unit of ris
 
 ### `pgquant_sharpe(returns DOUBLE PRECISION[], risk_free DOUBLE PRECISION, periods_per_year INTEGER)`
 Computes `sharpe = (mean(returns) - risk_free) / stddev_samp(returns) * sqrt(periods_per_year)`.
-- **Dispersion:** the **sample** standard deviation (`n - 1`), the same definition as PostgreSQL's `stddev_samp`, so the value matches `(avg(r) - risk_free) / stddev_samp(r) * sqrt(252)` up to floating-point rounding: Welford's algorithm and PostgreSQL's accumulation can differ in the last bits. It is accumulated with Welford's algorithm, so a long constant series has exactly zero dispersion and raises the error below instead of returning a huge ratio from floating-point dust.
+- **Dispersion:** the **sample** standard deviation (`n - 1`), the same definition as PostgreSQL's `stddev_samp`, so the value matches `(avg(r) - risk_free) / stddev_samp(r) * sqrt(252)` up to floating-point rounding: Welford's algorithm and PostgreSQL's accumulation can differ in the last bits. A long constant series has exactly zero dispersion and raises the error below instead of returning a huge ratio from floating-point dust.
 - **Arguments:**
   - `returns`: Array of finite returns, at least 2 observations, in date order.
   - `risk_free`: Per-period risk-free rate on the same scale as `returns` (`0.0002` for roughly 5% a year on daily data, not `0.05`).
