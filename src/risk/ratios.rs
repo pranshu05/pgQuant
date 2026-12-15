@@ -26,15 +26,33 @@ fn validate_ratio_inputs(
     Ok(())
 }
 
-fn mean(returns: &[f64]) -> f64 {
-    returns.iter().sum::<f64>() / returns.len() as f64
+/// Mean and sum of squared deviations, accumulated with Welford's algorithm.
+///
+/// A naive `sum / n` leaves rounding dust in the mean of a long constant
+/// series (for example 0.001 repeated 1,000 times gives a mean of
+/// 0.0010000000000000007), which turns its "zero" standard deviation into a
+/// tiny positive number. Welford's update keeps `m2` at exactly zero for any
+/// constant series.
+fn mean_and_m2(returns: &[f64]) -> (f64, f64) {
+    let mut mean = 0.0;
+    let mut m2 = 0.0;
+    for (index, &value) in returns.iter().enumerate() {
+        let count = (index + 1) as f64;
+        let delta = value - mean;
+        mean += delta / count;
+        let delta_after = value - mean;
+        m2 += delta * delta_after;
+    }
+    (mean, m2)
 }
 
 /// Standalone mathematical computation for the annualized Sharpe ratio.
 /// `(mean(r) - risk_free) / stddev_samp(r) * sqrt(periods_per_year)`.
 ///
 /// The standard deviation is the sample one (`n - 1`), matching PostgreSQL's
-/// `stddev_samp`, so the result can be reproduced in plain SQL.
+/// `stddev_samp`, so the result can be reproduced in plain SQL. It is
+/// accumulated with Welford's algorithm so a constant series has exactly zero
+/// dispersion.
 pub fn compute_sharpe(
     returns: &[f64],
     risk_free: f64,
@@ -42,12 +60,8 @@ pub fn compute_sharpe(
 ) -> Result<f64, &'static str> {
     validate_ratio_inputs(returns, risk_free, periods_per_year)?;
 
-    let mean_return = mean(returns);
+    let (mean_return, sum_squared_dev) = mean_and_m2(returns);
     let n = returns.len() as f64;
-    let sum_squared_dev = returns
-        .iter()
-        .map(|&r| (r - mean_return).powi(2))
-        .sum::<f64>();
     let stddev = (sum_squared_dev / (n - 1.0)).sqrt();
 
     if stddev <= 0.0 {
@@ -71,7 +85,7 @@ pub fn compute_sortino(
 ) -> Result<f64, &'static str> {
     validate_ratio_inputs(returns, risk_free, periods_per_year)?;
 
-    let mean_return = mean(returns);
+    let (mean_return, _) = mean_and_m2(returns);
     let n = returns.len() as f64;
     let sum_squared_shortfall = returns
         .iter()
@@ -240,6 +254,22 @@ mod unit_tests {
     }
 
     #[test]
+    fn test_sharpe_constant_series_errors_even_with_rounding_dust() {
+        // 0.001 repeated 1,000 times: a naive sum leaves 0.0010000000000000007
+        // in the mean, so every deviation is about 6.5e-19 and the "zero"
+        // stddev slips past an exact-zero guard. Welford keeps M2 at exactly 0.
+        assert_eq!(
+            compute_sharpe(&[0.001; 1000], 0.0, 252).unwrap_err(),
+            "Sharpe ratio is undefined: the returns have zero standard deviation"
+        );
+        // 0.1 is not exactly representable in binary either.
+        assert_eq!(
+            compute_sharpe(&[0.1; 1000], 0.0, 252).unwrap_err(),
+            "Sharpe ratio is undefined: the returns have zero standard deviation"
+        );
+    }
+
+    #[test]
     fn test_ratio_validation() {
         assert!(compute_sharpe(&[], 0.0, 252).is_err());
         assert!(compute_sortino(&[], 0.0, 252).is_err());
@@ -351,6 +381,11 @@ mod tests {
     #[pg_test(error = "Sharpe ratio is undefined: the returns have zero standard deviation")]
     fn test_pg_quant_sharpe_zero_variance_errors() {
         pgquant_sharpe(vec![0.01, 0.01, 0.01], 0.0, 252);
+    }
+
+    #[pg_test(error = "Sharpe ratio is undefined: the returns have zero standard deviation")]
+    fn test_pg_quant_sharpe_constant_series_with_rounding_dust_errors() {
+        pgquant_sharpe(vec![0.001; 1000], 0.0, 252);
     }
 
     #[pg_test(error = "Sortino ratio is undefined: no return falls below the risk-free rate")]
