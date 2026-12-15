@@ -2,7 +2,7 @@ use pgrx::prelude::*;
 use std::collections::BTreeMap;
 
 /// Sorts and buckets stocks cross-sectionally by a characteristic.
-/// The input query must return (symbol TEXT, date DATE, value DOUBLE PRECISION).
+/// The input query must return (symbol TEXT, date DATE, value DOUBLE PRECISION or NUMERIC).
 /// Returns a flattened table of (symbol, date, bucket_id).
 /// Bucket IDs are 1-indexed, where 1 is the lowest characteristic value.
 #[pg_extern]

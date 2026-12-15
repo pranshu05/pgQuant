@@ -50,7 +50,7 @@ pub fn pgquant_log_return(p_t: f64, p_t_minus_1: f64) -> f64 {
 }
 
 /// Takes a price series query and computes log returns per symbol over time.
-/// The query must return (symbol text, date date, price double precision).
+/// The query must return (symbol text, date date, price double precision or numeric).
 /// Rows are sorted by symbol and date before the walk, so the result does not
 /// depend on the ORDER BY clause of the supplied query.
 #[pg_extern]
@@ -102,7 +102,7 @@ pub fn pgquant_simple_return(p_t: f64, p_t_minus_1: f64) -> f64 {
 }
 
 /// Takes a price series query and computes simple returns per symbol over time.
-/// The query must return (symbol text, date date, price double precision).
+/// The query must return (symbol text, date date, price double precision or numeric).
 /// Rows are sorted by symbol and date before the walk, so the result does not
 /// depend on the ORDER BY clause of the supplied query.
 #[pg_extern]
@@ -268,6 +268,32 @@ mod tests {
         // MSFT 2026-10-02 return: ln(295/300)
         assert_eq!(results[2].0, "MSFT");
         assert!((results[2].2 - (295.0_f64 / 300.0_f64).ln()).abs() < 1e-6);
+    }
+
+    #[pg_test]
+    fn test_pgquant_log_returns_numeric_prices() {
+        // numeric is what real price tables usually use; the SPI helper must
+        // accept it alongside double precision.
+        Spi::run(
+            "CREATE TEMP TABLE test_prices_numeric_returns
+                 (symbol text, date date, price numeric);",
+        )
+        .unwrap();
+        Spi::run(
+            "INSERT INTO test_prices_numeric_returns VALUES
+                ('AAPL', '2026-01-01', 100.00),
+                ('AAPL', '2026-01-02', 105.00),
+                ('AAPL', '2026-01-03', 103.00);",
+        )
+        .unwrap();
+
+        let query =
+            "SELECT symbol, date, price FROM test_prices_numeric_returns ORDER BY symbol, date";
+        let results: Vec<_> = pgquant_log_returns(query).collect();
+
+        assert_eq!(results.len(), 2);
+        assert!((results[0].2 - (105.0_f64 / 100.0_f64).ln()).abs() < 1e-12);
+        assert!((results[1].2 - (103.0_f64 / 105.0_f64).ln()).abs() < 1e-12);
     }
 
     #[pg_test]

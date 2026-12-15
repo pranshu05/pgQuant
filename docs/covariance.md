@@ -6,7 +6,7 @@ This module contains functions for computing the sample and shrinkage covariance
 Computes the sample covariance matrix for a panel of returns using list-wise deletion (only dates where all queried symbols have data are included). 
 
 - **Arguments:**
-  - `query`: A string containing a SQL query that returns exactly three columns: `(symbol TEXT, date DATE, return DOUBLE PRECISION)`.
+  - `query`: A string containing a SQL query that returns exactly three columns: `(symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC)`.
 - **Returns:** A flattened table with columns `(symbol1 TEXT, symbol2 TEXT, covariance DOUBLE PRECISION)`.
 - **Example:**
   ```sql
@@ -22,7 +22,7 @@ $$\Sigma_{\text{shrunk}} = \lambda (\mu I) + (1 - \lambda) S, \qquad \lambda = \
 where $\widehat{\operatorname{Var}}(s_{ij}) = \frac{T}{(T - 1)^3} \sum_{t=1}^{T} (w_{t,ij} - \bar{w}_{ij})^2$ for centered returns $w_{t,ij} = (r_{t,i} - \bar{r}_i)(r_{t,j} - \bar{r}_j)$.
 
 - **Arguments:**
-  - `query`: A string containing a SQL query that returns exactly three columns: `(symbol TEXT, date DATE, return DOUBLE PRECISION)`.
+  - `query`: A string containing a SQL query that returns exactly three columns: `(symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC)`.
 - **Returns:** A flattened table with columns `(symbol1 TEXT, symbol2 TEXT, covariance DOUBLE PRECISION)`.
 - **Example:**
   ```sql

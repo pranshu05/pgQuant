@@ -74,7 +74,7 @@ fn push_symbol_rows(
 
 /// Computes a rolling historical VaR and ES series from a query.
 ///
-/// The query must return `(symbol TEXT, date DATE, return DOUBLE PRECISION)`,
+/// The query must return `(symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC)`,
 /// the same contract as `pgquant_rolling_vol`. One row is emitted per
 /// observation, starting at the `window`-th observation of each symbol, with
 /// the window ending at that date (inclusive). Symbols with fewer than

@@ -219,7 +219,7 @@ fn flatten_cov_matrix_1d(
 }
 
 /// Computes the sample covariance matrix for a panel of returns.
-/// The input query must return (symbol TEXT, date DATE, return DOUBLE PRECISION).
+/// The input query must return (symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC).
 /// Returns a flattened table of (symbol1, symbol2, covariance).
 #[pg_extern]
 pub fn pgquant_sample_cov(
@@ -263,7 +263,7 @@ pub fn pgquant_sample_cov_matrix(
 }
 
 /// Computes the Ledoit-Wolf shrinkage covariance matrix towards a scaled identity target.
-/// The input query must return (symbol TEXT, date DATE, return DOUBLE PRECISION).
+/// The input query must return (symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC).
 /// Returns a flattened table of (symbol1, symbol2, covariance).
 #[pg_extern]
 pub fn pgquant_shrinkage_cov_lw(

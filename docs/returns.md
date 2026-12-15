@@ -4,7 +4,7 @@
 
 ## Time-Series Returns
 
-These functions take a SQL query string as input. The query MUST return three columns: `symbol` (TEXT), `date` (DATE), and `price` (DOUBLE PRECISION). Rows are sorted internally by `symbol` and then `date` before any return is computed, so the output does not depend on the `ORDER BY` clause of the supplied query. Writing `ORDER BY symbol, date` anyway keeps the intent explicit and makes the raw query easier to read.
+These functions take a SQL query string as input. The query MUST return three columns: `symbol` (TEXT), `date` (DATE), and `price` (DOUBLE PRECISION or NUMERIC). Rows are sorted internally by `symbol` and then `date` before any return is computed, so the output does not depend on the `ORDER BY` clause of the supplied query. Writing `ORDER BY symbol, date` anyway keeps the intent explicit and makes the raw query easier to read.
 
 ### `pgquant_simple_returns(query TEXT)`
 Computes the daily simple return for each row in the input query. The first date for each symbol will be dropped since a return requires a previous day's price.
