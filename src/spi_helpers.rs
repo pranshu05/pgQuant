@@ -1,28 +1,36 @@
 use pgrx::prelude::*;
 
-/// Reads a `double precision` or `numeric` column as `f64`.
+/// Returns whether a selected column has the `numeric` type.
+///
+/// The type is resolved once from the result-set descriptor instead of
+/// probing each datum, so a `numeric` column does not pay pgrx's per-cell
+/// type-mismatch error path (which formats the type name for every value).
+fn is_numeric_column(
+    table: &pgrx::spi::SpiTupleTable<'_>,
+    ordinal: usize,
+) -> Result<bool, pgrx::spi::Error> {
+    Ok(table.column_type_oid(ordinal)?.value() == pgrx::pg_sys::NUMERICOID)
+}
+
+/// Reads a `numeric` column as `f64`.
 ///
 /// `numeric` is the natural type for prices, returns and weights in many
-/// schemas, and pgrx does not convert it to `f64` implicitly. Try the `f64`
-/// path first and fall back to `AnyNumeric` when the column has another type.
-fn read_f64(
+/// schemas, and pgrx does not convert it to `f64` implicitly. Non-numeric
+/// columns take the regular `row.get::<f64>` path so pgrx still reports the
+/// original type-mismatch error for genuinely wrong column types.
+fn read_numeric(
     row: &pgrx::spi::SpiHeapTupleData<'_>,
     ordinal: usize,
 ) -> Result<Option<f64>, pgrx::spi::Error> {
-    match row.get::<f64>(ordinal) {
-        Ok(value) => Ok(value),
-        Err(_) => {
-            let numeric: Option<pgrx::AnyNumeric> = row.get(ordinal)?;
-            match numeric {
-                Some(numeric) => {
-                    let value = f64::try_from(numeric).unwrap_or_else(|_| {
-                        pgrx::error!("numeric value is out of range for double precision")
-                    });
-                    Ok(Some(value))
-                }
-                None => Ok(None),
-            }
+    let numeric: Option<pgrx::AnyNumeric> = row.get(ordinal)?;
+    match numeric {
+        Some(numeric) => {
+            let value = f64::try_from(numeric).unwrap_or_else(|_| {
+                pgrx::error!("numeric value is out of range for double precision")
+            });
+            Ok(Some(value))
         }
+        None => Ok(None),
     }
 }
 
@@ -34,6 +42,7 @@ pub fn fetch_timeseries(
     Spi::connect(|client| {
         let mut results = Vec::new();
         let table = client.select(query, None, None)?;
+        let value_is_numeric = is_numeric_column(&table, 3)?;
         for row in table {
             // pgrx SPI tuples are 1-indexed. We expect:
             // 1: symbol (text)
@@ -45,8 +54,12 @@ pub fn fetch_timeseries(
             let date: pgrx::datum::Date = row
                 .get(2)?
                 .unwrap_or_else(|| pgrx::error!("date column cannot be null"));
-            let value =
-                read_f64(&row, 3)?.unwrap_or_else(|| pgrx::error!("value column cannot be null"));
+            let value = if value_is_numeric {
+                read_numeric(&row, 3)?
+            } else {
+                row.get::<f64>(3)?
+            }
+            .unwrap_or_else(|| pgrx::error!("value column cannot be null"));
 
             results.push((symbol, date, value));
         }
@@ -63,6 +76,8 @@ pub fn fetch_factor_panel(query: &str) -> Result<Vec<FactorPanelRow>, pgrx::spi:
     Spi::connect(|client| {
         let mut results = Vec::new();
         let table = client.select(query, None, None)?;
+        let ret_is_numeric = is_numeric_column(&table, 3)?;
+        let weight_is_numeric = is_numeric_column(&table, 6)?;
         for row in table {
             let symbol: String = row
                 .get(1)?
@@ -70,15 +85,24 @@ pub fn fetch_factor_panel(query: &str) -> Result<Vec<FactorPanelRow>, pgrx::spi:
             let date: pgrx::datum::Date = row
                 .get(2)?
                 .unwrap_or_else(|| pgrx::error!("date column cannot be null"));
-            let ret =
-                read_f64(&row, 3)?.unwrap_or_else(|| pgrx::error!("return column cannot be null"));
+            let ret = if ret_is_numeric {
+                read_numeric(&row, 3)?
+            } else {
+                row.get::<f64>(3)?
+            }
+            .unwrap_or_else(|| pgrx::error!("return column cannot be null"));
             let b1: i32 = row
                 .get(4)?
                 .unwrap_or_else(|| pgrx::error!("bucket1 column cannot be null"));
             let b2: i32 = row
                 .get(5)?
                 .unwrap_or_else(|| pgrx::error!("bucket2 column cannot be null"));
-            let weight = read_f64(&row, 6)?.unwrap_or(1.0); // Default to 1.0 if null for equal-weighting
+            let weight = if weight_is_numeric {
+                read_numeric(&row, 6)?
+            } else {
+                row.get::<f64>(6)?
+            }
+            .unwrap_or(1.0); // Default to 1.0 if null for equal-weighting
 
             results.push((symbol, date, ret, b1, b2, weight));
         }
@@ -150,5 +174,46 @@ mod tests {
         assert_eq!(results[0].3, 1);
         assert_eq!(results[0].4, 2);
         assert_eq!(results[0].5, 2.5);
+    }
+
+    #[pg_test]
+    fn test_fetch_factor_panel_numeric_ret_null_weight() {
+        // Column types are resolved independently: numeric return, double
+        // precision weight, and a null weight falls back to equal-weighting.
+        Spi::run(
+            "CREATE TEMP TABLE test_panel_mixed
+                 (symbol text, date date, ret numeric, bucket1 int, bucket2 int, weight double precision);",
+        )
+        .unwrap();
+        Spi::run(
+            "INSERT INTO test_panel_mixed VALUES
+                ('A', '2026-01-01', 0.25, 1, 2, NULL);",
+        )
+        .unwrap();
+
+        let query = "SELECT symbol, date, ret, bucket1, bucket2, weight FROM test_panel_mixed";
+        let results = fetch_factor_panel(query).expect("Failed to fetch mixed factor panel");
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].2, 0.25);
+        assert_eq!(results[0].5, 1.0);
+    }
+
+    #[pg_test]
+    fn test_fetch_timeseries_wrong_type_names_f64() {
+        // A genuinely wrong column type should keep pgrx's original error
+        // naming f64, not the numeric fallback.
+        Spi::run("CREATE TEMP TABLE test_prices_text (symbol text, date date, price text);")
+            .unwrap();
+        Spi::run("INSERT INTO test_prices_text VALUES ('AAPL', '2026-10-01', '150.5');").unwrap();
+
+        let query = "SELECT symbol, date, price FROM test_prices_text";
+        let err = fetch_timeseries(query).expect_err("text price column must be rejected");
+        let msg = format!("{}", err);
+        assert!(
+            msg.contains("f64") && !msg.contains("AnyNumeric"),
+            "unexpected error: {}",
+            msg
+        );
     }
 }
