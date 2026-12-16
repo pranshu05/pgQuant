@@ -2,9 +2,9 @@ use nalgebra::DMatrix;
 use pgrx::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-type CovInternalResult = Result<Option<(Vec<String>, DMatrix<f64>)>, pgrx::spi::Error>;
+pub(crate) type CovInternalResult = Result<Option<(Vec<String>, DMatrix<f64>)>, pgrx::spi::Error>;
 
-fn fetch_and_align_returns(query: &str, min_dates: usize) -> CovInternalResult {
+pub(crate) fn fetch_and_align_returns(query: &str, min_dates: usize) -> CovInternalResult {
     let data = crate::spi_helpers::fetch_timeseries(query)?;
     if data.is_empty() {
         return Ok(None);
@@ -187,7 +187,7 @@ pub fn compute_shrinkage_cov_lw_internal(query: &str) -> CovInternalResult {
     Ok(Some((symbols, shrunk_cov)))
 }
 
-fn flatten_cov_matrix(
+pub(crate) fn flatten_cov_matrix(
     symbols: Vec<String>,
     cov_matrix: DMatrix<f64>,
 ) -> Vec<(String, String, f64)> {
@@ -203,7 +203,7 @@ fn flatten_cov_matrix(
     results
 }
 
-fn flatten_cov_matrix_1d(
+pub(crate) fn flatten_cov_matrix_1d(
     symbols: Vec<String>,
     cov_matrix: DMatrix<f64>,
 ) -> (Vec<String>, Vec<f64>) {

@@ -272,6 +272,38 @@ pub fn pgq_shrinkage_cov_lw_matrix(
     crate::covariance::core::pgquant_shrinkage_cov_lw_matrix(query)
 }
 
+/// `pgq_` alias for [`crate::covariance::ewma::pgquant_ewma_cov`].
+#[pg_extern]
+pub fn pgq_ewma_cov(
+    query: &str,
+    lambda: default!(f64, 0.94),
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(symbol1, String),
+            name!(symbol2, String),
+            name!(covariance, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::covariance::ewma::pgquant_ewma_cov(query, lambda)
+}
+
+/// `pgq_` alias for [`crate::covariance::ewma::pgquant_ewma_cov_matrix`].
+#[allow(clippy::type_complexity)]
+#[pg_extern]
+pub fn pgq_ewma_cov_matrix(
+    query: &str,
+    lambda: default!(f64, 0.94),
+) -> Result<
+    TableIterator<'static, (name!(symbols, Vec<String>), name!(cov_matrix, Vec<f64>))>,
+    pgrx::spi::Error,
+> {
+    crate::covariance::ewma::pgquant_ewma_cov_matrix(query, lambda)
+}
+
 // ---------------------------------------------------------------------------
 // Factors
 // ---------------------------------------------------------------------------
