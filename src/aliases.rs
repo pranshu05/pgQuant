@@ -558,6 +558,8 @@ mod tests {
                    AND a.proargtypes = p.proargtypes
                    AND a.prorettype = p.prorettype
                    AND a.pronargdefaults = p.pronargdefaults
+                   AND a.proisstrict = p.proisstrict
+                   AND a.proargnames IS NOT DISTINCT FROM p.proargnames
                    AND a.provolatile = p.provolatile
                    AND a.proparallel = p.proparallel
                )",
@@ -579,6 +581,8 @@ mod tests {
                    AND p.proargtypes = a.proargtypes
                    AND p.prorettype = a.prorettype
                    AND p.pronargdefaults = a.pronargdefaults
+                   AND p.proisstrict = a.proisstrict
+                   AND p.proargnames IS NOT DISTINCT FROM a.proargnames
                )",
         )
         .expect("extra alias query failed")
