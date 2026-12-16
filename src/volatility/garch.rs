@@ -273,6 +273,37 @@ mod tests {
         assert!(alpha + beta < 1.0);
         assert!(nu > 2.0);
     }
+
+    #[pg_test]
+    fn test_garch11_normal_loglik_includes_ln_two_pi() {
+        let returns: Vec<f64> = (0..40)
+            .map(|i| ((i * 17 % 23) as f64 - 11.0) * 0.001)
+            .collect();
+        let (omega, alpha, beta, loglik) = pgquant_garch11_normal(returns.clone())
+            .unwrap()
+            .next()
+            .expect("one GARCH result");
+
+        let mean = returns.iter().sum::<f64>() / returns.len() as f64;
+        let sample_var =
+            returns.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / (returns.len() - 1) as f64;
+        let mut variance = sample_var;
+        let expected = returns
+            .iter()
+            .map(|&r| {
+                let density =
+                    (-0.5 * r * r / variance).exp() / (std::f64::consts::TAU * variance).sqrt();
+                let observation_loglik = density.ln();
+                variance = omega + alpha * r * r + beta * variance;
+                observation_loglik
+            })
+            .sum::<f64>();
+
+        assert!(
+            (loglik - expected).abs() < 1e-8,
+            "GARCH loglik must include Gaussian normalization"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -329,36 +360,5 @@ mod unit_tests {
             );
             assert!(nu > 2.0, "Vertex {idx}: nu must be > 2.0, got {}", nu);
         }
-    }
-
-    #[pg_test]
-    fn test_garch11_normal_loglik_includes_ln_two_pi() {
-        let returns: Vec<f64> = (0..40)
-            .map(|i| ((i * 17 % 23) as f64 - 11.0) * 0.001)
-            .collect();
-        let (omega, alpha, beta, loglik) = pgquant_garch11_normal(returns.clone())
-            .unwrap()
-            .next()
-            .expect("one GARCH result");
-
-        let mean = returns.iter().sum::<f64>() / returns.len() as f64;
-        let sample_var =
-            returns.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / (returns.len() - 1) as f64;
-        let mut variance = sample_var;
-        let expected = returns
-            .iter()
-            .map(|&r| {
-                let density =
-                    (-0.5 * r * r / variance).exp() / (std::f64::consts::TAU * variance).sqrt();
-                let observation_loglik = density.ln();
-                variance = omega + alpha * r * r + beta * variance;
-                observation_loglik
-            })
-            .sum::<f64>();
-
-        assert!(
-            (loglik - expected).abs() < 1e-8,
-            "GARCH loglik must include Gaussian normalization"
-        );
     }
 }
