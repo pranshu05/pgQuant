@@ -1,6 +1,6 @@
 # Returns Functions
 
-`pgQuant` provides functions to compute daily simple and logarithmic returns directly from timeseries queries, as well as utilities to annualize and compute cumulative returns.
+`pgQuant` provides functions to compute daily simple and logarithmic returns directly from timeseries queries, as well as utilities to annualize and compute cumulative returns. All functions here are also available under the `pgq_` prefix (e.g. `pgquant_log_returns` / `pgq_log_returns`); the `pgquant_` names are canonical.
 
 ## Time-Series Returns
 

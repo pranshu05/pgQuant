@@ -1,6 +1,6 @@
 # Volatility Models
 
-`pgQuant` brings standard quantitative volatility tracking functions natively into SQL.
+`pgQuant` brings standard quantitative volatility tracking functions natively into SQL. All functions here are also available under the `pgq_` prefix (e.g. `pgquant_rolling_vol` / `pgq_rolling_vol`); the `pgquant_` names are canonical.
 
 ## Rolling Volatility
 

@@ -1,6 +1,6 @@
 # Factor Construction
 
-This module provides infrastructure to construct custom financial factors (like the Fama-French factors) directly within PostgreSQL.
+This module provides infrastructure to construct custom financial factors (like the Fama-French factors) directly within PostgreSQL. All functions here are also available under the `pgq_` prefix (e.g. `pgquant_portfolio_sort` / `pgq_portfolio_sort`); the `pgquant_` names are canonical.
 
 ### `pgquant_portfolio_sort(query TEXT, num_buckets INT)`
 Sorts and buckets stocks cross-sectionally for each date based on a characteristic value. This is the foundational plumbing for constructing Long-Short portfolios.

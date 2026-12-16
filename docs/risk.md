@@ -1,6 +1,6 @@
 # Risk Metrics (VaR, ES & Drawdown)
 
-`pgQuant` provides Value at Risk (VaR) and Expected Shortfall (ES, also known as Conditional VaR) estimation natively inside Postgres.
+`pgQuant` provides Value at Risk (VaR) and Expected Shortfall (ES, also known as Conditional VaR) estimation natively inside Postgres. All functions here are also available under the `pgq_` prefix (e.g. `pgquant_var_historical` / `pgq_var_historical`); the `pgquant_` names are canonical.
 
 Historical (non-parametric), Gaussian and Student-t (parametric) methods are supported. The functions accept a `confidence` parameter strictly between 0 and 1 (e.g., `0.95` for 95% confidence). Results use the same units as the input returns. Positive values represent losses.
 
