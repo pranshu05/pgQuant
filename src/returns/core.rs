@@ -159,6 +159,117 @@ pub fn pgquant_annualize_log(daily_return: f64, trading_days: i32) -> f64 {
     compute_annualize_log(daily_return, trading_days)
 }
 
+/// Validates portfolio weights: non-empty, finite, and not all zero.
+pub fn validate_portfolio_weights(weights: &[f64]) -> Result<(), String> {
+    if weights.is_empty() {
+        return Err("Weights array cannot be empty".to_string());
+    }
+    if weights.iter().any(|&w| w.is_nan() || w.is_infinite()) {
+        return Err("Weights array cannot contain NaN or infinite values".to_string());
+    }
+    if weights.iter().all(|&w| w == 0.0) {
+        return Err("Weights array cannot be all zero".to_string());
+    }
+    Ok(())
+}
+
+/// Computes a weighted portfolio return series and its cumulative growth of 1.0
+/// from raw `(symbol, date, price)` rows.
+///
+/// Symbols are sorted alphabetically so `weights[0]` corresponds to the
+/// alphabetically first symbol. Prices are converted to simple returns per
+/// symbol, aligned list-wise across all symbols by date, and compounded into
+/// `growth_of_one`.
+pub fn compute_portfolio_returns<D: Ord + Copy>(
+    mut timeseries: Vec<(String, D, f64)>,
+    weights: &[f64],
+) -> Result<Vec<(D, f64, f64)>, String> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    validate_portfolio_weights(weights)?;
+
+    if timeseries.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    timeseries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+
+    let mut symbols_set = BTreeSet::new();
+    let mut date_returns: BTreeMap<D, BTreeMap<String, f64>> = BTreeMap::new();
+
+    let mut iter = timeseries.into_iter();
+    let mut prev = iter.next().unwrap();
+    symbols_set.insert(prev.0.clone());
+
+    for current in iter {
+        symbols_set.insert(current.0.clone());
+        if current.0 == prev.0 {
+            let ret = compute_simple_return(current.2, prev.2).map_err(|e| e.to_string())?;
+            date_returns
+                .entry(current.1)
+                .or_default()
+                .insert(current.0, ret);
+            prev.2 = current.2;
+        } else {
+            prev = current;
+        }
+    }
+
+    let symbols: Vec<String> = symbols_set.into_iter().collect();
+    if weights.len() != symbols.len() {
+        return Err(format!(
+            "Weights length ({}) must match the number of symbols ({})",
+            weights.len(),
+            symbols.len()
+        ));
+    }
+
+    let mut results = Vec::new();
+    let mut growth = 1.0_f64;
+
+    for (date, sym_rets) in date_returns {
+        if sym_rets.len() != symbols.len() {
+            continue;
+        }
+        let mut port_ret = 0.0_f64;
+        for (sym, &weight) in symbols.iter().zip(weights.iter()) {
+            let ret = sym_rets[sym];
+            port_ret += weight * ret;
+        }
+        growth *= 1.0 + port_ret;
+        results.push((date, port_ret, growth));
+    }
+
+    Ok(results)
+}
+
+/// Computes a weighted portfolio return series and equity curve (`growth_of_one`)
+/// from a price query returning `(symbol text, date date, price double precision or numeric)`.
+///
+/// Symbols are sorted alphabetically, so `weights[0]` applies to the alphabetically
+/// first symbol. Weights do not need to sum to 1 (leverage is allowed).
+#[pg_extern]
+pub fn pgquant_portfolio_returns(
+    query: &str,
+    weights: Vec<f64>,
+) -> Result<
+    pgrx::iter::TableIterator<
+        'static,
+        (
+            name!(date, pgrx::datum::Date),
+            name!(portfolio_return, f64),
+            name!(growth_of_one, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    validate_portfolio_weights(&weights).unwrap_or_else(|e| pgrx::error!("{}", e));
+    let timeseries = fetch_timeseries(query)?;
+    let rows = compute_portfolio_returns(timeseries, &weights)
+        .unwrap_or_else(|e| pgrx::error!("{}", e));
+    Ok(pgrx::iter::TableIterator::new(rows))
+}
+
 /// Computes the cumulative simple return from an array of simple returns.
 #[pg_extern]
 pub fn pgquant_cumulative_simple_return(returns: Vec<f64>) -> f64 {
@@ -221,6 +332,44 @@ mod unit_tests {
         let returns = [0.01, -0.02, 0.03];
         let ret = compute_cumulative_log_return(&returns);
         assert!((ret - 0.02).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_portfolio_returns_hand_computed_2x3() {
+        // 2 symbols (AAPL, MSFT) x 3 dates (1, 2, 3), weights [0.6, 0.4] (alphabetical: AAPL=0.6, MSFT=0.4):
+        // AAPL prices: 100 -> 110 (+0.10) -> 99 (-0.10)
+        // MSFT prices: 200 -> 190 (-0.05) -> 209 (+0.10)
+        // Date 2: port_ret = 0.6 * 0.10 + 0.4 * (-0.05) = 0.06 - 0.02 = 0.04; growth = 1.04
+        // Date 3: port_ret = 0.6 * (-0.10) + 0.4 * 0.10 = -0.06 + 0.04 = -0.02; growth = 1.04 * 0.98 = 1.0192
+        let rows = vec![
+            ("MSFT".to_string(), 1, 200.0),
+            ("AAPL".to_string(), 1, 100.0),
+            ("AAPL".to_string(), 2, 110.0),
+            ("MSFT".to_string(), 2, 190.0),
+            ("MSFT".to_string(), 3, 209.0),
+            ("AAPL".to_string(), 3, 99.0),
+        ];
+        let res = compute_portfolio_returns(rows, &[0.6, 0.4]).unwrap();
+        assert_eq!(res.len(), 2);
+        assert_eq!(res[0].0, 2);
+        assert!((res[0].1 - 0.04).abs() < 1e-12);
+        assert!((res[0].2 - 1.04).abs() < 1e-12);
+        assert_eq!(res[1].0, 3);
+        assert!((res[1].1 - (-0.02)).abs() < 1e-12);
+        assert!((res[1].2 - 1.0192).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_portfolio_returns_validation_errors() {
+        let rows = vec![
+            ("AAPL".to_string(), 1, 100.0),
+            ("AAPL".to_string(), 2, 110.0),
+        ];
+        assert!(compute_portfolio_returns(rows.clone(), &[]).is_err());
+        assert!(compute_portfolio_returns(rows.clone(), &[f64::NAN]).is_err());
+        assert!(compute_portfolio_returns(rows.clone(), &[f64::INFINITY]).is_err());
+        assert!(compute_portfolio_returns(rows.clone(), &[0.0]).is_err());
+        assert!(compute_portfolio_returns(rows, &[0.5, 0.5]).is_err());
     }
 }
 
@@ -388,5 +537,49 @@ mod tests {
         // 0.01 - 0.02 + 0.03 = 0.02
         let ret = pgquant_cumulative_log_return(returns);
         assert!((ret - 0.02).abs() < 1e-6);
+    }
+
+    #[pg_test]
+    fn test_pgquant_portfolio_returns_matches_single_symbol_and_multi_symbol() {
+        Spi::run(
+            "CREATE TEMP TABLE port_prices (symbol text, date date, price double precision);",
+        )
+        .unwrap();
+        Spi::run(
+            "INSERT INTO port_prices VALUES
+            ('MSFT', '2026-01-01', 200.0),
+            ('AAPL', '2026-01-01', 100.0),
+            ('AAPL', '2026-01-02', 110.0),
+            ('MSFT', '2026-01-02', 190.0),
+            ('AAPL', '2026-01-03', 99.0),
+            ('MSFT', '2026-01-03', 209.0);",
+        )
+        .unwrap();
+
+        // 2 symbols x 3 dates with weights [0.6, 0.4] (AAPL=0.6, MSFT=0.4)
+        let rows: Vec<_> = pgquant_portfolio_returns(
+            "SELECT symbol, date, price FROM port_prices ORDER BY date, symbol",
+            vec![0.6, 0.4],
+        )
+        .unwrap()
+        .collect();
+        assert_eq!(rows.len(), 2);
+        assert!((rows[0].1 - 0.04).abs() < 1e-12);
+        assert!((rows[0].2 - 1.04).abs() < 1e-12);
+        assert!((rows[1].1 - (-0.02)).abs() < 1e-12);
+        assert!((rows[1].2 - 1.0192).abs() < 1e-12);
+
+        // Single-symbol portfolio with weight 1.0 reproduces pgquant_simple_returns
+        let single_query =
+            "SELECT symbol, date, price FROM port_prices WHERE symbol = 'AAPL' ORDER BY date";
+        let single_port: Vec<_> = pgquant_portfolio_returns(single_query, vec![1.0])
+            .unwrap()
+            .collect();
+        let simple: Vec<_> = pgquant_simple_returns(single_query).collect();
+        assert_eq!(single_port.len(), simple.len());
+        for (p, s) in single_port.iter().zip(simple.iter()) {
+            assert_eq!(p.0, s.1);
+            assert!((p.1 - s.2).abs() < 1e-12);
+        }
     }
 }

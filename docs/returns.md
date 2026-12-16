@@ -24,6 +24,20 @@ Computes the daily logarithmic return ($\ln(P_t / P_{t-1})$) for each row.
   SELECT * FROM pgquant_log_returns('SELECT symbol, date, price FROM prices_long ORDER BY symbol, date');
   ```
 
+### `pgquant_portfolio_returns(query TEXT, weights DOUBLE PRECISION[])`
+Computes a weighted portfolio simple return series and its cumulative equity curve (`growth_of_one`, starting at `1.0`) from a price query.
+
+**Important:** Symbols are sorted alphabetically, so `weights[1]` (1-indexed in SQL) corresponds to the alphabetically first symbol. Only dates where every symbol has a return are included (list-wise alignment). Weights do not have to sum to `1.0` (leverage is allowed).
+- **Returns:** `TABLE(date DATE, portfolio_return DOUBLE PRECISION, growth_of_one DOUBLE PRECISION)`
+- **Example:**
+  ```sql
+  -- Alphabetical order: 'AAPL' -> 0.6, 'MSFT' -> 0.4
+  SELECT * FROM pgquant_portfolio_returns(
+      'SELECT symbol, date, price FROM prices_long ORDER BY symbol, date',
+      ARRAY[0.6, 0.4]
+  );
+  ```
+
 ## Aggregations & Utilities
 
 These functions operate on scalar values or arrays of returns.

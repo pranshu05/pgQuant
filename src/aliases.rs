@@ -59,6 +59,25 @@ pub fn pgq_simple_returns(
     crate::returns::core::pgquant_simple_returns(query)
 }
 
+/// `pgq_` alias for [`crate::returns::core::pgquant_portfolio_returns`].
+#[pg_extern]
+pub fn pgq_portfolio_returns(
+    query: &str,
+    weights: Vec<f64>,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(date, pgrx::datum::Date),
+            name!(portfolio_return, f64),
+            name!(growth_of_one, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::returns::core::pgquant_portfolio_returns(query, weights)
+}
+
 /// `pgq_` alias for [`crate::returns::core::pgquant_annualize_simple`].
 #[pg_extern]
 pub fn pgq_annualize_simple(daily_return: f64, trading_days: i32) -> f64 {

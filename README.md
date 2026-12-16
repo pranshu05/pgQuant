@@ -21,6 +21,7 @@ The inspiration for starting this project was the course I have taken currently,
 **Currently Implemented:**
 - **[Returns (docs/returns.md)](docs/returns.md):** 
   - Simple & log returns over timeseries price queries (SRF).
+  - Weighted portfolio return series and equity curve (`pgquant_portfolio_returns`).
   - Cumulative returns and annualization functions.
 - **[Risk Metrics (docs/risk.md)](docs/risk.md):**
   - Historical Value at Risk (VaR) & Expected Shortfall (ES)
