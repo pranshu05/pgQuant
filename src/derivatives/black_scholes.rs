@@ -6,7 +6,14 @@ use super::norm_cdf;
 ///
 /// `time` is in years, `rate`/`volatility`/`dividend_yield` are decimals
 /// (0.05 = 5%), and `dividend_yield` is the continuous yield `q`. Every input
-/// must be finite; `spot`, `strike`, `time` and `volatility` must be positive.
+/// must be finite; `spot` and `strike` must be positive, and `time` and
+/// `volatility` may be zero:
+///
+/// - `time = 0` prices the option at expiry, where it is worth its intrinsic
+///   value (`max(S - K, 0)` for a call, `max(K - S, 0)` for a put).
+/// - `volatility = 0` prices the deterministic discounted intrinsic value,
+///   the `σ -> 0` limit of the general formula.
+///
 /// The risk-free rate may be negative; a negative dividend yield (cost of
 /// carry) is allowed as well.
 pub fn validate_bs_inputs(
@@ -32,14 +39,14 @@ pub fn validate_bs_inputs(
     if !time.is_finite() {
         return Err("Time to maturity must be finite");
     }
-    if time <= 0.0 {
-        return Err("Time to maturity must be greater than 0");
+    if time < 0.0 {
+        return Err("Time to maturity must be greater than or equal to 0");
     }
     if !volatility.is_finite() {
         return Err("Volatility must be finite");
     }
-    if volatility <= 0.0 {
-        return Err("Volatility must be greater than 0");
+    if volatility < 0.0 {
+        return Err("Volatility must be greater than or equal to 0");
     }
     if !rate.is_finite() {
         return Err("Risk-free rate must be finite");
@@ -77,6 +84,11 @@ pub fn bs_d1_d2(
 /// - `call = S·e^(−qT)·N(d1) − K·e^(−rT)·N(d2)`
 /// - `put  = K·e^(−rT)·N(−d2) − S·e^(−qT)·N(−d1)`
 ///
+/// Edge cases covered by the same closed form:
+/// - `time = 0`: the option is at expiry and worth its intrinsic value.
+/// - `volatility = 0` (with `time > 0`): the deterministic discounted
+///   intrinsic value, which is the `σ -> 0` limit of the general formula.
+///
 /// `is_call` selects the payoff; the SQL wrapper maps the `option_type` text
 /// onto it. Inputs follow the [`validate_bs_inputs`] conventions.
 pub fn compute_bs_price(
@@ -90,9 +102,31 @@ pub fn compute_bs_price(
 ) -> Result<f64, &'static str> {
     validate_bs_inputs(spot, strike, time, rate, volatility, dividend_yield)?;
 
-    let (d1, d2) = bs_d1_d2(spot, strike, time, rate, volatility, dividend_yield);
+    // At expiry there is no time left for rates, dividends or volatility:
+    // the price is the intrinsic value.
+    if time == 0.0 {
+        return Ok(if is_call {
+            (spot - strike).max(0.0)
+        } else {
+            (strike - spot).max(0.0)
+        });
+    }
+
     let df_q = (-dividend_yield * time).exp();
     let df_r = (-rate * time).exp();
+
+    // Zero volatility makes the price deterministic: the discounted
+    // intrinsic value (the sigma -> 0 limit).
+    if volatility == 0.0 {
+        let deterministic = if is_call {
+            spot * df_q - strike * df_r
+        } else {
+            strike * df_r - spot * df_q
+        };
+        return Ok(deterministic.max(0.0));
+    }
+
+    let (d1, d2) = bs_d1_d2(spot, strike, time, rate, volatility, dividend_yield);
 
     if is_call {
         Ok(spot * df_q * norm_cdf(d1) - strike * df_r * norm_cdf(d2))
@@ -105,10 +139,13 @@ pub fn compute_bs_price(
 ///
 /// - `spot`: current underlying price (must be > 0)
 /// - `strike`: option strike price (must be > 0)
-/// - `time`: time to maturity in years (e.g. `30.0 / 365`; must be > 0)
+/// - `time`: time to maturity in years (e.g. `30.0 / 365`; must be >= 0 —
+///   `0` prices the option at expiry, i.e. its intrinsic value)
 /// - `rate`: risk-free rate as a decimal (0.05 = 5%; may be negative)
-/// - `volatility`: annualized volatility as a decimal (0.20 = 20%; must be > 0)
-/// - `option_type`: `'call'` or `'put'` (case-insensitive)
+/// - `volatility`: annualized volatility as a decimal (0.20 = 20%; must be
+///   >= 0 — `0` prices the deterministic discounted intrinsic value)
+/// - `option_type`: `'call'` or `'put'` (case-insensitive, surrounding
+///   whitespace is ignored)
 /// - `dividend_yield`: continuous dividend yield `q` as a decimal (default 0.0)
 #[pg_extern]
 pub fn pgquant_bs_price(
@@ -120,7 +157,7 @@ pub fn pgquant_bs_price(
     option_type: &str,
     dividend_yield: default!(f64, 0.0),
 ) -> f64 {
-    let is_call = match option_type.to_ascii_lowercase().as_str() {
+    let is_call = match option_type.trim().to_ascii_lowercase().as_str() {
         "call" => true,
         "put" => false,
         _ => pgrx::error!("Option type must be 'call' or 'put'"),
@@ -218,6 +255,45 @@ mod unit_tests {
     }
 
     #[test]
+    fn test_expiry_intrinsic_value() {
+        // At expiry (time = 0) the price is the intrinsic value; rates,
+        // dividends and volatility all drop out.
+        let itm_call = compute_bs_price(105.0, 100.0, 0.0, 0.10, 0.30, true, 0.05).unwrap();
+        assert_eq!(itm_call, 5.0);
+
+        let otm_call = compute_bs_price(95.0, 100.0, 0.0, 0.10, 0.30, true, 0.05).unwrap();
+        assert_eq!(otm_call, 0.0);
+
+        let itm_put = compute_bs_price(95.0, 100.0, 0.0, 0.10, 0.30, false, 0.05).unwrap();
+        assert_eq!(itm_put, 5.0);
+
+        let otm_put = compute_bs_price(105.0, 100.0, 0.0, 0.10, 0.30, false, 0.05).unwrap();
+        assert_eq!(otm_put, 0.0);
+
+        let atm = compute_bs_price(100.0, 100.0, 0.0, 0.10, 0.30, true, 0.05).unwrap();
+        assert_eq!(atm, 0.0);
+    }
+
+    #[test]
+    fn test_zero_volatility_discounted_intrinsic() {
+        // volatility = 0 with time > 0: the price is deterministic,
+        // max(S·e^-qT - K·e^-rT, 0) for a call, mirrored for a put.
+        let call = compute_bs_price(100.0, 90.0, 1.0, 0.05, 0.0, true, 0.02).unwrap();
+        let expected_call = 100.0 * (-0.02_f64).exp() - 90.0 * (-0.05_f64).exp();
+        assert_eq!(call, expected_call);
+
+        let otm_call = compute_bs_price(90.0, 100.0, 1.0, 0.05, 0.0, true, 0.02).unwrap();
+        assert_eq!(otm_call, 0.0);
+
+        let put = compute_bs_price(90.0, 100.0, 1.0, 0.05, 0.0, false, 0.02).unwrap();
+        let expected_put = 100.0 * (-0.05_f64).exp() - 90.0 * (-0.02_f64).exp();
+        assert_eq!(put, expected_put);
+
+        let otm_put = compute_bs_price(100.0, 90.0, 1.0, 0.05, 0.0, false, 0.02).unwrap();
+        assert_eq!(otm_put, 0.0);
+    }
+
+    #[test]
     fn test_validation_errors() {
         let cases: Vec<(f64, f64, f64, f64, f64, f64, &str)> = vec![
             (
@@ -277,20 +353,11 @@ mod unit_tests {
             (
                 100.0,
                 100.0,
-                0.0,
-                0.05,
-                0.2,
-                0.0,
-                "Time to maturity must be greater than 0",
-            ),
-            (
-                100.0,
-                100.0,
                 -1.0,
                 0.05,
                 0.2,
                 0.0,
-                "Time to maturity must be greater than 0",
+                "Time to maturity must be greater than or equal to 0",
             ),
             (
                 100.0,
@@ -306,9 +373,9 @@ mod unit_tests {
                 100.0,
                 1.0,
                 0.05,
+                -0.5,
                 0.0,
-                0.0,
-                "Volatility must be greater than 0",
+                "Volatility must be greater than or equal to 0",
             ),
             (
                 100.0,
@@ -405,6 +472,55 @@ mod tests {
         assert_eq!(n, None);
     }
 
+    #[pg_test]
+    fn test_pgquant_bs_price_expiry_intrinsic() {
+        // At expiry (time = 0) the price is the intrinsic value.
+        let itm_call: f64 =
+            Spi::get_one::<f64>("SELECT pgquant_bs_price(105.0, 100.0, 0.0, 0.10, 0.30, 'call')")
+                .unwrap()
+                .unwrap();
+        assert_eq!(itm_call, 5.0);
+
+        let otm_put: f64 =
+            Spi::get_one::<f64>("SELECT pgquant_bs_price(105.0, 100.0, 0.0, 0.10, 0.30, 'put')")
+                .unwrap()
+                .unwrap();
+        assert_eq!(otm_put, 0.0);
+    }
+
+    #[pg_test]
+    fn test_pgquant_bs_price_zero_volatility() {
+        // volatility = 0 prices the deterministic discounted intrinsic value.
+        let call: f64 = Spi::get_one::<f64>(
+            "SELECT pgquant_bs_price(100.0, 90.0, 1.0, 0.05, 0.0, 'call', 0.02)",
+        )
+        .unwrap()
+        .unwrap();
+        let expected = 100.0 * (-0.02_f64).exp() - 90.0 * (-0.05_f64).exp();
+        assert_eq!(call, expected);
+
+        let otm: f64 = Spi::get_one::<f64>(
+            "SELECT pgquant_bs_price(90.0, 100.0, 1.0, 0.05, 0.0, 'call', 0.02)",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(otm, 0.0);
+    }
+
+    #[pg_test]
+    fn test_pgquant_bs_price_trims_option_type() {
+        // Leading/trailing whitespace in option_type is ignored.
+        let trimmed: f64 =
+            Spi::get_one::<f64>("SELECT pgquant_bs_price(42.0, 40.0, 0.5, 0.10, 0.20, ' call ')")
+                .unwrap()
+                .unwrap();
+        let plain: f64 =
+            Spi::get_one::<f64>("SELECT pgquant_bs_price(42.0, 40.0, 0.5, 0.10, 0.20, 'call')")
+                .unwrap()
+                .unwrap();
+        assert_eq!(trimmed, plain);
+    }
+
     #[pg_test(error = "Option type must be 'call' or 'put'")]
     fn test_pgquant_bs_price_bad_option_type() {
         pgquant_bs_price(100.0, 100.0, 1.0, 0.05, 0.20, "straddle", 0.0);
@@ -420,13 +536,13 @@ mod tests {
         pgquant_bs_price(100.0, -100.0, 1.0, 0.05, 0.20, "call", 0.0);
     }
 
-    #[pg_test(error = "Time to maturity must be greater than 0")]
-    fn test_pgquant_bs_price_nonpositive_time() {
-        pgquant_bs_price(100.0, 100.0, 0.0, 0.05, 0.20, "call", 0.0);
+    #[pg_test(error = "Time to maturity must be greater than or equal to 0")]
+    fn test_pgquant_bs_price_negative_time() {
+        pgquant_bs_price(100.0, 100.0, -1.0, 0.05, 0.20, "call", 0.0);
     }
 
-    #[pg_test(error = "Volatility must be greater than 0")]
-    fn test_pgquant_bs_price_nonpositive_volatility() {
-        pgquant_bs_price(100.0, 100.0, 1.0, 0.05, 0.0, "call", 0.0);
+    #[pg_test(error = "Volatility must be greater than or equal to 0")]
+    fn test_pgquant_bs_price_negative_volatility() {
+        pgquant_bs_price(100.0, 100.0, 1.0, 0.05, -0.5, "call", 0.0);
     }
 }

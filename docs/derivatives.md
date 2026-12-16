@@ -7,8 +7,9 @@ Option pricing with the Black-Scholes-Merton model. All functions here are also 
 - `time` is measured in **years** (30 days = `30.0 / 365`).
 - `rate`, `volatility`, and `dividend_yield` are **decimals**, not percentages (`0.05` = 5%, `0.20` = 20%).
 - `dividend_yield` is the **continuous** dividend yield `q` (Merton extension); it defaults to `0.0`. The risk-free rate may be negative (e.g. EUR rates).
-- Inputs must be finite; `spot > 0`, `strike > 0`, `time > 0`, `volatility > 0`.
-- Expiry (`time = 0`) is rejected for now; intrinsic value at expiry is on the roadmap.
+- Inputs must be finite; `spot > 0`, `strike > 0`, `time >= 0`, `volatility >= 0`.
+- At expiry (`time = 0`) the price is the intrinsic value: `max(S - K, 0)` for a call, `max(K - S, 0)` for a put. Rates, dividends and volatility drop out because no time is left.
+- With `volatility = 0` (and `time > 0`) the price is deterministic: `max(S·e^(−qT) − K·e^(−rT), 0)` for a call and `max(K·e^(−rT) − S·e^(−qT), 0)` for a put — the `σ -> 0` limit of the general formula.
 
 ## `pgquant_bs_price`
 
@@ -25,14 +26,16 @@ where `N` is the standard normal CDF.
 - **Arguments:**
   - `spot`: current underlying price (> 0).
   - `strike`: option strike price (> 0).
-  - `time`: time to maturity in years (> 0).
+  - `time`: time to maturity in years (>= 0; `0` prices at expiry, i.e. intrinsic value).
   - `rate`: risk-free rate as a decimal; may be negative.
-  - `volatility`: annualized volatility as a decimal (> 0).
+  - `volatility`: annualized volatility as a decimal (>= 0; `0` prices the deterministic discounted intrinsic value).
   - `option_type`: `'call'` or `'put'` (case-insensitive).
   - `dividend_yield`: continuous dividend yield as a decimal (default `0.0`).
 - **Returns:** the option price.
 - **Errors:**
-  - `Spot price must be finite` / `Spot price must be greater than 0` (and the same pattern for strike, time, volatility)
+  - `Spot price must be finite` / `Spot price must be greater than 0` (and the same pattern for strike)
+  - `Time to maturity must be finite` / `Time to maturity must be greater than or equal to 0`
+  - `Volatility must be finite` / `Volatility must be greater than or equal to 0`
   - `Risk-free rate must be finite`, `Dividend yield must be finite`
   - `Option type must be 'call' or 'put'`
 - **Example:**
@@ -43,6 +46,10 @@ where `N` is the standard normal CDF.
 
   -- With a 3% continuous dividend yield
   SELECT pgquant_bs_price(100.0, 100.0, 1.0, 0.05, 0.20, 'call', 0.03);  -- 8.6525
+
+  -- At expiry (time = 0) and with zero volatility
+  SELECT pgquant_bs_price(105.0, 100.0, 0.0, 0.10, 0.30, 'call');         -- 5.0 (intrinsic)
+  SELECT pgquant_bs_price(100.0, 90.0, 1.0, 0.05, 0.0, 'call', 0.02);     -- 12.4092 (discounted intrinsic)
   ```
 
 ## Roadmap
