@@ -1,6 +1,6 @@
 # Portfolio Optimization
 
-This module provides tools for mean-variance portfolio optimization, allowing you to construct optimal weights based on expected returns and covariance matrices.
+This module provides tools for mean-variance portfolio optimization, allowing you to construct optimal weights based on expected returns and covariance matrices. All functions here are also available under the `pgq_` prefix (e.g. `pgquant_mv_optimize_unconstrained` / `pgq_mv_optimize_unconstrained`); the `pgquant_` names are canonical.
 
 ### `pgquant_mv_optimize_unconstrained(returns FLOAT[], cov_matrix FLOAT[], risk_free_rate FLOAT, risk_aversion FLOAT)`
 Calculates the analytical (closed-form) optimal weights for the risky assets in a mean-variance framework without non-negativity (long-only) constraints.

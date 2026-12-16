@@ -3,6 +3,7 @@ use pgrx::prelude::*;
 
 ::pgrx::pg_module_magic!();
 
+pub mod aliases;
 pub mod covariance;
 pub mod factors;
 pub mod mle;

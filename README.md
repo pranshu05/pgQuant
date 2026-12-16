@@ -61,6 +61,10 @@ Rather than owning a schema, `pgQuant` is designed to be flexible. Functions acc
    ```
 2. Or a plain `double precision[]` array for simpler aggregate-style functions that you can extract via a normal SQL query.
 
+### `pgq_` name aliases
+
+Every SQL function is exported under both the `pgquant_` and the `pgq_` prefix (`pgquant_sharpe` / `pgq_sharpe`, `pgquant_log_returns` / `pgq_log_returns`, …). The aliases are the same function with identical arguments, defaults and results, so existing queries keep working unchanged. The `pgquant_` names are the canonical documented names, and the examples in these docs use them.
+
 ## Installation
 
 ### 1. One-Line Installation (Recommended)

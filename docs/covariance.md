@@ -1,6 +1,6 @@
 # Covariance
 
-This module contains functions for computing the sample and shrinkage covariance matrices of an asset panel.
+This module contains functions for computing the sample and shrinkage covariance matrices of an asset panel. All functions here are also available under the `pgq_` prefix (e.g. `pgquant_sample_cov` / `pgq_sample_cov`); the `pgquant_` names are canonical.
 
 ### `pgquant_sample_cov(query TEXT)`
 Computes the sample covariance matrix for a panel of returns using list-wise deletion (only dates where all queried symbols have data are included). 
