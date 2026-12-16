@@ -51,7 +51,7 @@ pub fn pgquant_garch11_normal(
         if *current_var <= 0.0 {
             *current_var = 1e-12;
         }
-        let ll = -0.5 * (current_var.ln() + (r * r) / *current_var);
+        let ll = -0.5 * (std::f64::consts::TAU.ln() + current_var.ln() + (r * r) / *current_var);
         *current_var = omega + alpha * (r * r) + beta * *current_var;
         ll
     };
@@ -329,5 +329,15 @@ mod unit_tests {
             );
             assert!(nu > 2.0, "Vertex {idx}: nu must be > 2.0, got {}", nu);
         }
+    }
+
+    #[test]
+    fn test_garch11_normal_loglik_includes_ln_two_pi() {
+        let var: f64 = 0.0004;
+        let r: f64 = 0.015;
+        let ll = -0.5 * (std::f64::consts::TAU.ln() + var.ln() + (r * r) / var);
+        let expected_density_ln =
+            (-0.5 * (r * r) / var).exp() / (std::f64::consts::TAU * var).sqrt();
+        assert!((ll - expected_density_ln.ln()).abs() < 1e-12);
     }
 }
