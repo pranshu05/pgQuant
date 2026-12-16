@@ -570,6 +570,32 @@ pub fn pgq_rolling_vol(
     crate::volatility::rolling::pgquant_rolling_vol(query, window)
 }
 
+// ---------------------------------------------------------------------------
+// Derivatives
+// ---------------------------------------------------------------------------
+
+/// `pgq_` alias for [`crate::derivatives::black_scholes::pgquant_bs_price`].
+#[pg_extern]
+pub fn pgq_bs_price(
+    spot: f64,
+    strike: f64,
+    time: f64,
+    rate: f64,
+    volatility: f64,
+    option_type: &str,
+    dividend_yield: default!(f64, 0.0),
+) -> f64 {
+    crate::derivatives::black_scholes::pgquant_bs_price(
+        spot,
+        strike,
+        time,
+        rate,
+        volatility,
+        option_type,
+        dividend_yield,
+    )
+}
+
 #[cfg(feature = "pg_test")]
 #[pg_schema]
 mod tests {
