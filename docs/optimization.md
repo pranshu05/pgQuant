@@ -140,6 +140,53 @@ SELECT pgquant_risk_parity_optimize(cov_matrix) FROM cov;
 - The optimizer initializes from the inverse-volatility heuristic and converges to machine precision
 
 
+## Hierarchical Risk Parity (HRP)
+
+Hierarchical Risk Parity (López de Prado, 2016, *"Building Diversified Portfolios that Outperform Out of Sample"*, *Journal of Portfolio Management*) constructs a diversified risk allocation without inverting the covariance matrix.
+
+### `pgquant_hrp_optimize(cov_matrix FLOAT[])`
+
+HRP takes the same row-major $N \times N$ covariance array as `pgquant_risk_parity_optimize` (`N >= 2`, length `>= 4`) and executes five steps:
+
+1. Compute the asset correlation matrix $\rho$ from $\Sigma$.
+2. Convert correlations into metric distances $d_{ij} = \sqrt{\frac{1}{2}(1 - \rho_{ij})}$.
+3. Run agglomerative hierarchical clustering with average linkage (UPGMA).
+4. Quasi-diagonalize the asset order from the dendrogram's leaf ordering so correlated assets sit adjacent to one another.
+5. Recursively bisect the ordered asset list, computing each half's inverse-variance portfolio variance $\text{Var}_L, \text{Var}_R$ and splitting weight with $\alpha = 1 - \frac{\text{Var}_L}{\text{Var}_L + \text{Var}_R}$.
+
+- **Arguments:**
+  - `cov_matrix`: A flattened 1D array of the $N \times N$ covariance matrix (row-major), symmetric with strictly positive diagonal and $N \ge 2$.
+- **Returns:** A 1D array (`DOUBLE PRECISION[]`) of non-negative portfolio weights summing to 1.0.
+- **Output ordering:** Although clustering reorders assets internally for quasi-diagonalization, the returned vector maps back to the original asset indices: `weights[i]` belongs to row and column `i` of the input `cov_matrix` (1-indexed in SQL).
+
+```sql
+-- End-to-end: Ledoit-Wolf shrinkage covariance -> HRP weights
+WITH cov AS (
+    SELECT cov_matrix
+    FROM pgquant_shrinkage_cov_lw_matrix($$
+        SELECT symbol, date, ret
+        FROM (VALUES
+            ('A', DATE '2026-01-01',  0.02::double precision),
+            ('A', DATE '2026-01-02',  0.01),
+            ('A', DATE '2026-01-03', -0.015),
+            ('A', DATE '2026-01-04',  0.012),
+            ('B', DATE '2026-01-01',  0.03),
+            ('B', DATE '2026-01-02',  0.015),
+            ('B', DATE '2026-01-03', -0.02),
+            ('B', DATE '2026-01-04',  0.018),
+            ('C', DATE '2026-01-01', -0.005),
+            ('C', DATE '2026-01-02',  0.004),
+            ('C', DATE '2026-01-03',  0.006),
+            ('C', DATE '2026-01-04', -0.002)
+        ) AS returns(symbol, date, ret)
+    $$)
+)
+SELECT pgquant_hrp_optimize(cov_matrix) FROM cov;
+```
+
+**When HRP beats plain risk parity:** Plain Equal Risk Contribution (`pgquant_risk_parity_optimize`) balances individual asset risk contributions using the full covariance matrix, which effectively spreads risk equally across every asset even when several assets are near-duplicates (e.g., five tightly correlated tech stocks alongside one bond ETF) and can be sensitive to estimation error in ill-conditioned covariance matrices. HRP avoids matrix inversion altogether and treats correlated clusters as hierarchical units before splitting within each cluster, delivering more stable out-of-sample allocations when assets have strong sector/factor clustering or $N$ is large relative to history length $T$.
+
+
 ## Portfolio Risk Decomposition & Attribution
 
 After constructing any portfolio (mean-variance, risk parity, or custom), this function decomposes total portfolio risk into per-asset contributions.

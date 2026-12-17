@@ -472,6 +472,12 @@ pub fn pgq_risk_parity_optimize(cov_matrix: Vec<f64>) -> Result<Vec<f64>, pgrx::
     crate::optimization::risk_parity::pgquant_risk_parity_optimize(cov_matrix)
 }
 
+/// `pgq_` alias for [`crate::optimization::hrp::pgquant_hrp_optimize`].
+#[pg_extern]
+pub fn pgq_hrp_optimize(cov_matrix: Vec<f64>) -> Result<Vec<f64>, pgrx::spi::Error> {
+    crate::optimization::hrp::pgquant_hrp_optimize(cov_matrix)
+}
+
 /// `pgq_` alias for [`crate::optimization::risk_decomposition::pgquant_risk_decomposition`].
 #[allow(clippy::type_complexity)]
 #[pg_extern]
