@@ -1,10 +1,10 @@
 # Returns Functions
 
-`pgQuant` provides functions to compute daily simple and logarithmic returns directly from timeseries queries, as well as utilities to annualize and compute cumulative returns.
+`pgQuant` provides functions to compute daily simple and logarithmic returns directly from timeseries queries, as well as utilities to annualize and compute cumulative returns. All functions here are also available under the `pgq_` prefix (e.g. `pgquant_log_returns` / `pgq_log_returns`); the `pgquant_` names are canonical.
 
 ## Time-Series Returns
 
-These functions take a SQL query string as input. The query MUST return three columns: `symbol` (TEXT), `date` (DATE), and `price` (DOUBLE PRECISION), ordered appropriately (typically by `symbol`, then `date`).
+These functions take a SQL query string as input. The query MUST return three columns: `symbol` (TEXT), `date` (DATE), and `price` (DOUBLE PRECISION or NUMERIC). Rows are sorted internally by `symbol` and then `date` before any return is computed, so the output does not depend on the `ORDER BY` clause of the supplied query. Writing `ORDER BY symbol, date` anyway keeps the intent explicit and makes the raw query easier to read.
 
 ### `pgquant_simple_returns(query TEXT)`
 Computes the daily simple return for each row in the input query. The first date for each symbol will be dropped since a return requires a previous day's price.

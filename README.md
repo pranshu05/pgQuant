@@ -26,6 +26,7 @@ The inspiration for starting this project was the course I have taken currently,
   - Historical Value at Risk (VaR) & Expected Shortfall (ES)
   - Gaussian (parametric) VaR & ES
   - Student-t (parametric) VaR & ES
+  - Maximum Drawdown (worst peak-to-trough loss of a return series)
 - **[Volatility Models (docs/volatility.md)](docs/volatility.md):**
   - Rolling Volatility (configurable window)
   - Exponentially Weighted Moving Average (EWMA) Volatility
@@ -34,9 +35,11 @@ The inspiration for starting this project was the course I have taken currently,
 - **[Covariance (docs/covariance.md)](docs/covariance.md):**
   - Sample Covariance Matrix (flattened output)
   - Shrinkage Covariance Matrix (Ledoit-Wolf style)
+  - Exponentially weighted (EWMA) covariance matrix (RiskMetrics-style)
 - **[Factor Construction (docs/factors.md)](docs/factors.md):**
   - Portfolio sort infrastructure (cross-sectional bucketing)
   - SMB, HML, and WML (momentum) factor construction
+  - Factor regression (OLS alpha, loadings, t-stats, p-values, R-squared)
 
 - **[Portfolio Optimization (docs/optimization.md)](docs/optimization.md):**
   - Unconstrained mean-variance analytical optimization
@@ -45,6 +48,8 @@ The inspiration for starting this project was the course I have taken currently,
   - Black-Litterman View Confidences (Idzorek's method for automatic $\Omega$ calibration)
   - Risk Parity (Equal Risk Contribution) portfolio optimization
   - Portfolio Risk Decomposition & Attribution (MRC, CRC, percentage contribution)
+- **[Derivatives (docs/derivatives.md)](docs/derivatives.md):**
+  - European call/put pricing with the Black-Scholes-Merton model (continuous dividend yield)
 
 **Planned Features (WIP):**
 - **Cornish-Fisher VaR & ES:** Non-normal tail risk estimation using skewness and kurtosis adjustments.
@@ -59,6 +64,12 @@ Rather than owning a schema, `pgQuant` is designed to be flexible. Functions acc
    );
    ```
 2. Or a plain `double precision[]` array for simpler aggregate-style functions that you can extract via a normal SQL query.
+
+### `pgq_` name aliases
+
+Every SQL function is exported under both the `pgquant_` and the `pgq_` prefix (`pgquant_sharpe` / `pgq_sharpe`, `pgquant_log_returns` / `pgq_log_returns`, …). The aliases are the same function with identical arguments, defaults and results, so existing queries keep working unchanged. The `pgquant_` names are the canonical documented names, and the examples in these docs use them.
+
+> **Note:** `pgq` is also the name of an older PostgreSQL queueing extension. If both are installed in the same schema, `pgq_`-prefixed names can clash; in that case keep using the `pgquant_` names.
 
 ## Installation
 

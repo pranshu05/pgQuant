@@ -1,13 +1,13 @@
 # Volatility Models
 
-`pgQuant` brings standard quantitative volatility tracking functions natively into SQL.
+`pgQuant` brings standard quantitative volatility tracking functions natively into SQL. All functions here are also available under the `pgq_` prefix (e.g. `pgquant_rolling_vol` / `pgq_rolling_vol`); the `pgquant_` names are canonical.
 
 ## Rolling Volatility
 
 ### `pgquant_rolling_vol(query TEXT, window INTEGER DEFAULT 50)`
 Computes the rolling sample standard deviation of a return series. It utilizes an incremental algorithm over a specified rolling window.
 - **Arguments:**
-  - `query`: A SQL query returning `(symbol TEXT, date DATE, return_value DOUBLE PRECISION)`. This uses the `pgQuant` data access convention.
+  - `query`: A SQL query returning `(symbol TEXT, date DATE, return_value DOUBLE PRECISION or NUMERIC)`. This uses the `pgQuant` data access convention.
   - `window`: The lookback window size (in periods/days). Default is 50.
 - **Returns:** `SETOF (symbol TEXT, date DATE, vol DOUBLE PRECISION)`
 - **Note:** Incomplete windows at the start of a symbol's time series will not emit rows (similar to Pandas' default `NaN` handling for rolling standard deviation).
