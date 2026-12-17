@@ -378,6 +378,55 @@ pub fn pgq_construct_wml(
     crate::factors::fama_french::pgquant_construct_wml(query)
 }
 
+/// `pgq_` alias for [`crate::factors::regression::pgquant_factor_regression`].
+#[allow(clippy::type_complexity)]
+#[pg_extern]
+pub fn pgq_factor_regression(
+    asset_returns: Vec<f64>,
+    factor_returns: Vec<f64>,
+    n_factors: i32,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(term, String),
+            name!(estimate, f64),
+            name!(std_error, f64),
+            name!(t_stat, f64),
+            name!(p_value, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::factors::regression::pgquant_factor_regression(asset_returns, factor_returns, n_factors)
+}
+
+/// `pgq_` alias for [`crate::factors::regression::pgquant_factor_regression_stats`].
+#[allow(clippy::type_complexity)]
+#[pg_extern]
+pub fn pgq_factor_regression_stats(
+    asset_returns: Vec<f64>,
+    factor_returns: Vec<f64>,
+    n_factors: i32,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(n_obs, i32),
+            name!(r_squared, f64),
+            name!(adj_r_squared, f64),
+            name!(residual_std_error, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::factors::regression::pgquant_factor_regression_stats(
+        asset_returns,
+        factor_returns,
+        n_factors,
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Optimization
 // ---------------------------------------------------------------------------
