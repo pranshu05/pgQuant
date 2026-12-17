@@ -25,6 +25,7 @@ The inspiration for starting this project was the course I have taken currently,
 - **[Risk Metrics (docs/risk.md)](docs/risk.md):**
   - Historical Value at Risk (VaR) & Expected Shortfall (ES)
   - Gaussian (parametric) VaR & ES
+  - Cornish-Fisher VaR & ES with skewness and excess kurtosis adjustments
   - Student-t (parametric) VaR & ES
   - Maximum Drawdown (worst peak-to-trough loss of a return series)
 - **[Volatility Models (docs/volatility.md)](docs/volatility.md):**
@@ -51,9 +52,6 @@ The inspiration for starting this project was the course I have taken currently,
   - Portfolio Risk Decomposition & Attribution (MRC, CRC, percentage contribution)
 - **[Derivatives (docs/derivatives.md)](docs/derivatives.md):**
   - European call/put pricing with the Black-Scholes-Merton model (continuous dividend yield)
-
-**Planned Features (WIP):**
-- **Cornish-Fisher VaR & ES:** Non-normal tail risk estimation using skewness and kurtosis adjustments.
 
 ## Data Access Convention
 

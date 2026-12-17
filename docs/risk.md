@@ -2,7 +2,7 @@
 
 `pgQuant` provides Value at Risk (VaR) and Expected Shortfall (ES, also known as Conditional VaR) estimation natively inside Postgres. All functions here are also available under the `pgq_` prefix (e.g. `pgquant_var_historical` / `pgq_var_historical`); the `pgquant_` names are canonical.
 
-Historical (non-parametric), Gaussian and Student-t (parametric) methods are supported. The functions accept a `confidence` parameter strictly between 0 and 1 (e.g., `0.95` for 95% confidence). Results use the same units as the input returns. Positive values represent losses.
+Historical (non-parametric), Gaussian , Student-t (parametric) and Cornish-Fisher methods are supported. The functions accept a `confidence` parameter strictly between 0 and 1 (e.g., `0.95` for 95% confidence). Results use the same units as the input returns. Positive values represent losses.
 
 ## Historical Method
 
@@ -322,3 +322,26 @@ Computes `calmar = annualized_return / max_drawdown`, where both terms come from
   ) AS calmar;
   -- ≈ 2.474
   ```
+
+## Cornish-Fisher VaR and ES
+
+Use these estimates when returns depart moderately from normality.
+Both functions use the sample standard deviation (divisor n − 1) and
+standardized central moments (divisor n) for skewness and excess kurtosis.
+ES integrates the adjusted return quantile over the lower tail. Both
+results use the loss convention and reduce to Gaussian risk estimates
+when skewness and excess kurtosis vanish.
+
+```sql
+WITH sample AS (
+    SELECT ARRAY[-0.05, 0.04, 0.01, 0, 0, 0, 0, 0]::float8[] AS r
+)
+SELECT pgquant_var_cf(r, 0.95), pgquant_es_cf(r, 0.95) FROM sample;
+```
+
+Supply at least four finite returns with positive variance and confidence
+strictly between zero and one. The cubic approximation can reverse order,
+especially with high skewness or negative excess kurtosis. Both functions
+reject any fit whose quantile derivative is negative anywhere. Consider
+historical VaR and ES in that case. Even a monotone expansion can be
+inaccurate in extreme tails.
