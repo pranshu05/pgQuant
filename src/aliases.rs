@@ -260,6 +260,24 @@ pub fn pgq_shrinkage_cov_lw(
     crate::covariance::core::pgquant_shrinkage_cov_lw(query)
 }
 
+/// `pgq_` alias for [`crate::covariance::constant_correlation::pgquant_shrinkage_cov_cc`].
+#[pg_extern]
+pub fn pgq_shrinkage_cov_cc(
+    query: &str,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(symbol1, String),
+            name!(symbol2, String),
+            name!(covariance, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::covariance::constant_correlation::pgquant_shrinkage_cov_cc(query)
+}
+
 /// `pgq_` alias for [`crate::covariance::core::pgquant_shrinkage_cov_lw_matrix`].
 #[allow(clippy::type_complexity)]
 #[pg_extern]

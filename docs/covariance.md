@@ -55,3 +55,18 @@ The same EWMA covariance matrix in compact row-major form, matching `pgquant_sam
   SELECT pgquant_risk_parity_optimize(cov_matrix)
   FROM pgquant_ewma_cov_matrix('SELECT symbol, date, ret FROM my_rets', 0.94);
   ```
+
+## Constant-correlation shrinkage
+
+Use `pgquant_shrinkage_cov_cc` when assets have different volatilities but
+share a common market exposure. Unlike the scaled identity target, this
+target preserves sample variances and pulls pairwise correlations toward
+their average. The Ledoit–Wolf (2004) weight is bounded between zero and one.
+
+```sql
+SELECT symbol1, symbol2, covariance
+FROM pgquant_shrinkage_cov_cc('SELECT symbol, date, ret FROM returns ORDER BY date, symbol');
+```
+
+Supply at least two assets with nonzero variance and three common dates.
+With two assets the target already equals the sample covariance.
