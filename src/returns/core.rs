@@ -426,6 +426,8 @@ mod tests {
         ";
 
         let _results: Vec<_> = pgquant_simple_returns(query).collect();
+    }
+    
     fn test_pgquant_log_returns_numeric_prices() {
         // numeric is what real price tables usually use; the SPI helper must
         // accept it alongside double precision.
