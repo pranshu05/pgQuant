@@ -39,6 +39,7 @@ The inspiration for starting this project was the course I have taken currently,
 - **[Factor Construction (docs/factors.md)](docs/factors.md):**
   - Portfolio sort infrastructure (cross-sectional bucketing)
   - SMB, HML, and WML (momentum) factor construction
+  - Factor regression (OLS alpha, loadings, t-stats, p-values, R-squared)
 
 - **[Portfolio Optimization (docs/optimization.md)](docs/optimization.md):**
   - Unconstrained mean-variance analytical optimization
