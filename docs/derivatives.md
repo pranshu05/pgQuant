@@ -29,7 +29,7 @@ where `N` is the standard normal CDF.
   - `time`: time to maturity in years (>= 0; `0` prices at expiry, i.e. intrinsic value).
   - `rate`: risk-free rate as a decimal; may be negative.
   - `volatility`: annualized volatility as a decimal (>= 0; `0` prices the deterministic discounted intrinsic value).
-  - `option_type`: `'call'` or `'put'` (case-insensitive).
+  - `option_type`: `'call'` or `'put'` (case-insensitive, surrounding whitespace ignored).
   - `dividend_yield`: continuous dividend yield as a decimal (default `0.0`).
 - **Returns:** the option price.
 - **Errors:**
@@ -38,6 +38,7 @@ where `N` is the standard normal CDF.
   - `Volatility must be finite` / `Volatility must be greater than or equal to 0`
   - `Risk-free rate must be finite`, `Dividend yield must be finite`
   - `Option type must be 'call' or 'put'`
+  - `Option price overflowed: inputs are too extreme` (when the closed form overflows; as volatility grows without bound the price tends to `S·e^(−qT)` for a call and `K·e^(−rT)` for a put, and that limit is returned exactly for extreme volatilities)
 - **Example:**
   ```sql
   -- Hull's textbook example: S=42, K=40, T=0.5, r=10%, sigma=20%
@@ -71,6 +72,7 @@ Computes the five first-order Greeks of a European call or put:
 - **Edge cases:**
   - `time = 0` (expiry): **all five are NULL** — Greeks are undefined at expiry.
   - `volatility = 0` with `time > 0`: **gamma and vega are NULL** (they diverge); delta/theta/rho take their deterministic step-function limits (ITM: delta = ±`e^(−qT)`, theta = ±(`q·S·e^(−qT) − r·K·e^(−rT)`), rho = ±`T·K·e^(−rT)`; OTM: all 0).
+  - Extreme volatility (quadratic term overflowing): the σ→∞ limits are returned — call: delta = `e^(−qT)`, gamma/vega/rho = 0, theta = `q·S·e^(−qT)`; put: delta = 0, gamma/vega = 0, theta = `r·K·e^(−rT)`, rho = `−T·K·e^(−rT)`. Inputs that overflow the discount factors raise `Option price overflowed: inputs are too extreme`.
 - **Example:**
   ```sql
   SELECT * FROM pgquant_bs_greeks(42.0, 40.0, 0.5, 0.10, 0.20, 'call');

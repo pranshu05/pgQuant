@@ -71,6 +71,9 @@ pub fn compute_implied_volatility(
     dividend_yield: f64,
     tolerance: f64,
 ) -> Result<f64, String> {
+    // The implied-volatility function takes no sigma: validate every other
+    // field using a placeholder volatility that always passes the
+    // volatility checks in validate_bs_inputs.
     validate_bs_inputs(spot, strike, time, rate, 0.2, dividend_yield).map_err(String::from)?;
 
     if !option_price.is_finite() {
@@ -120,6 +123,8 @@ pub fn compute_implied_volatility(
             .map_err(String::from)?;
     let mut iterations = 0;
     while hi_price < option_price && iterations < 100 {
+        #[cfg(not(test))]
+        pgrx::check_for_interrupts!();
         sigma_hi *= 2.0;
         hi_price = compute_bs_price(spot, strike, time, rate, sigma_hi, is_call, dividend_yield)
             .map_err(String::from)?;

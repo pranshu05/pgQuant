@@ -110,6 +110,31 @@ pub fn compute_bs_greeks(
         });
     }
 
+    // Extreme inputs: the quadratic term of d1 (or sigma·sqrt(T)) overflows.
+    // At the sigma -> infinity limit the Greeks are
+    //   call: delta = e^-qT, gamma = 0, vega = 0, theta = q·S·e^-qT, rho = 0
+    //   put:  delta = 0,       gamma = 0, vega = 0, theta = r·K·e^-rT,
+    //         rho = -T·K·e^-rT
+    // Non-finite discount factors have no meaningful limit and error.
+    let total = (rate - dividend_yield + 0.5 * volatility * volatility) * time;
+    let denom = volatility * sqrt_t;
+    if !denom.is_finite() || total.is_infinite() {
+        if total > 0.0 && df_q.is_finite() && df_r.is_finite() {
+            return Ok(BsGreeks {
+                delta: Some(if is_call { df_q } else { 0.0 }),
+                gamma: Some(0.0),
+                vega: Some(0.0),
+                theta: Some(if is_call {
+                    dividend_yield * spot * df_q
+                } else {
+                    rate * strike * df_r
+                }),
+                rho: Some(if is_call { 0.0 } else { -time * strike * df_r }),
+            });
+        }
+        return Err("Option price overflowed: inputs are too extreme");
+    }
+
     let (d1, d2) = bs_d1_d2(spot, strike, time, rate, volatility, dividend_yield);
     let nd1 = norm_cdf(d1);
     let nd2 = norm_cdf(d2);
@@ -136,6 +161,15 @@ pub fn compute_bs_greeks(
     } else {
         -time * strike * df_r * norm_cdf(-d2)
     };
+
+    if !delta.is_finite()
+        || !gamma.is_finite()
+        || !vega.is_finite()
+        || !theta.is_finite()
+        || !rho.is_finite()
+    {
+        return Err("Option price overflowed: inputs are too extreme");
+    }
 
     Ok(BsGreeks {
         delta: Some(delta),
@@ -411,6 +445,32 @@ mod unit_tests {
             "put theta"
         );
         assert!((p.rho.unwrap() - -47.561471225036).abs() < 1e-9, "put rho");
+    }
+
+    #[test]
+    fn test_extreme_volatility_sigma_infinity_limits() {
+        // sigma -> infinity Greek limits for call and put.
+        let call = compute_bs_greeks(100.0, 90.0, 4.0, 0.05, 1e308, true, 0.02).unwrap();
+        let df_q = (-0.08_f64).exp();
+        assert_eq!(call.delta, Some(df_q));
+        assert_eq!(call.gamma, Some(0.0));
+        assert_eq!(call.vega, Some(0.0));
+        assert_eq!(call.theta, Some(0.02 * 100.0 * df_q));
+        assert_eq!(call.rho, Some(0.0));
+
+        let put = compute_bs_greeks(100.0, 90.0, 4.0, 0.05, 1e308, false, 0.02).unwrap();
+        let df_r = (-0.20_f64).exp();
+        assert_eq!(put.delta, Some(0.0));
+        assert_eq!(put.gamma, Some(0.0));
+        assert_eq!(put.vega, Some(0.0));
+        assert_eq!(put.theta, Some(0.05 * 90.0 * df_r));
+        assert_eq!(put.rho, Some(-4.0 * 90.0 * df_r));
+    }
+
+    #[test]
+    fn test_extreme_rate_overflows_to_error() {
+        let err = compute_bs_greeks(100.0, 100.0, 1.0, -1000.0, 0.2, true, 0.0).unwrap_err();
+        assert_eq!(err, "Option price overflowed: inputs are too extreme");
     }
 
     #[test]
