@@ -133,7 +133,39 @@ SELECT
 FROM risks;
 ```
 
+## `pgquant_implied_volatility`
+
+### `pgquant_implied_volatility(option_price DOUBLE PRECISION, spot DOUBLE PRECISION, strike DOUBLE PRECISION, time DOUBLE PRECISION, rate DOUBLE PRECISION, option_type TEXT, dividend_yield DOUBLE PRECISION DEFAULT 0.0, tolerance DOUBLE PRECISION DEFAULT 1e-8)`
+
+Recovers the volatility implied by a market option price: the `σ` for which `pgquant_bs_price(σ)` equals `option_price`. The price is strictly increasing in volatility, so the root is unique; it is found with bracketed Brent's method, which stays accurate even deep ITM/OTM where vega is tiny.
+
+- **Arguments:**
+  - `option_price`: observed market price (>= 0).
+  - `spot`, `strike`, `time`, `rate`, `option_type`, `dividend_yield`: same conventions as `pgquant_bs_price` (`time > 0` — at expiry σ is not identifiable and errors).
+  - `tolerance`: bound on the absolute error of the returned volatility (default `1e-8`; must be > 0).
+- **Returns:** the implied volatility as a decimal (`0.20` = 20%).
+- **Bounds (no-arbitrage):** the price must satisfy
+  - call: `max(0, S·e^(−qT) − K·e^(−rT)) < option_price < S·e^(−qT)`
+  - put: `max(0, K·e^(−rT) − S·e^(−qT)) < option_price < K·e^(−rT)`
+  - A price equal to the lower bound means the unique root is `σ = 0` (returned as `0.0`); a price at or outside the bounds raises `Option price is outside the no-arbitrage bounds; implied volatility does not exist`.
+- **Example:**
+  ```sql
+  -- Round trip: price a 20%-vol option, then recover the vol
+  SELECT pgquant_implied_volatility(
+           pgquant_bs_price(42.0, 40.0, 0.5, 0.10, 0.20, 'call'),
+           42.0, 40.0, 0.5, 0.10, 'call');          -- 0.20
+
+  -- Volatility smile across strikes from market quotes
+  SELECT
+    quote.strike,
+    quote.market_price,
+    pgquant_implied_volatility(
+      quote.market_price, quote.spot, quote.strike,
+      quote.t, quote.r, 'call', quote.q) AS implied_vol
+  FROM quotes quote
+  ORDER BY quote.strike;
+  ```
+
 ## Roadmap
 
-- **Implied volatility** — `pgquant_implied_volatility`: inverts the price with no-arbitrage bounds checks.
-- Backlog: American options (CRR binomial tree), Black-76 futures options, intrinsic-value/payoff helpers.
+- Backlog: American options (CRR binomial tree), Black-76 futures options, intrinsic-value/payoff helpers, second-order Greeks.

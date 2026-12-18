@@ -683,6 +683,31 @@ pub fn pgq_bs_greeks(
     )
 }
 
+/// `pgq_` alias for [`crate::derivatives::implied_volatility::pgquant_implied_volatility`].
+#[allow(clippy::too_many_arguments)]
+#[pg_extern]
+pub fn pgq_implied_volatility(
+    option_price: f64,
+    spot: f64,
+    strike: f64,
+    time: f64,
+    rate: f64,
+    option_type: &str,
+    dividend_yield: default!(f64, 0.0),
+    tolerance: default!(f64, 1e-8),
+) -> f64 {
+    crate::derivatives::implied_volatility::pgquant_implied_volatility(
+        option_price,
+        spot,
+        strike,
+        time,
+        rate,
+        option_type,
+        dividend_yield,
+        tolerance,
+    )
+}
+
 #[cfg(feature = "pg_test")]
 #[pg_schema]
 mod tests {
