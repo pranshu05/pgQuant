@@ -52,8 +52,88 @@ where `N` is the standard normal CDF.
   SELECT pgquant_bs_price(100.0, 90.0, 1.0, 0.05, 0.0, 'call', 0.02);     -- 12.4092 (discounted intrinsic)
   ```
 
+## `pgquant_bs_greeks`
+
+### `pgquant_bs_greeks(spot DOUBLE PRECISION, strike DOUBLE PRECISION, time DOUBLE PRECISION, rate DOUBLE PRECISION, volatility DOUBLE PRECISION, option_type TEXT, dividend_yield DOUBLE PRECISION DEFAULT 0.0)`
+
+Computes the five first-order Greeks of a European call or put:
+
+- `delta = e^(−qT)·N(d1)` for calls, `e^(−qT)·(N(d1) − 1)` for puts
+- `gamma = e^(−qT)·φ(d1) / (S·σ·√T)` (same for call and put)
+- `vega = S·e^(−qT)·φ(d1)·√T` (same for call and put)
+- `theta_call = −S·e^(−qT)·φ(d1)·σ/(2√T) − r·K·e^(−rT)·N(d2) + q·S·e^(−qT)·N(d1)`
+- `theta_put = −S·e^(−qT)·φ(d1)·σ/(2√T) + r·K·e^(−rT)·N(−d2) − q·S·e^(−qT)·N(−d1)`
+- `rho_call = K·T·e^(−rT)·N(d2)`, `rho_put = −K·T·e^(−rT)·N(−d2)`
+
+- **Arguments:** identical to `pgquant_bs_price` (same validation, `option_type` trimmed and case-insensitive).
+- **Returns:** one row `TABLE(delta, gamma, vega, theta, rho)`; columns are nullable because some Greeks are undefined for degenerate inputs.
+- **Units:** raw partial derivatives — delta per $1 spot, gamma per $1², vega per 1.0 volatility, rho per 1.0 rate. **theta uses the time-decay convention** (`theta = −∂price/∂T`, per year, negative for long options when rates/dividends don't dominate). Divide vega/rho by 100 for per-1% sensitivity, theta by 365 for a daily value.
+- **Edge cases:**
+  - `time = 0` (expiry): **all five are NULL** — Greeks are undefined at expiry.
+  - `volatility = 0` with `time > 0`: **gamma and vega are NULL** (they diverge); delta/theta/rho take their deterministic step-function limits (ITM: delta = ±`e^(−qT)`, theta = ±(`q·S·e^(−qT) − r·K·e^(−rT)`), rho = ±`T·K·e^(−rT)`; OTM: all 0).
+- **Example:**
+  ```sql
+  SELECT * FROM pgquant_bs_greeks(42.0, 40.0, 0.5, 0.10, 0.20, 'call');
+  --  delta | gamma | vega | theta | rho
+  --  0.779 | 0.050 | 8.81 | -4.56 | 13.98   (approx)
+  ```
+
+### Per-position risk across a book
+
+```sql
+CREATE TABLE options_book (
+  contract    text,
+  spot        double precision,
+  strike      double precision,
+  t           double precision,  -- years to expiry
+  r           double precision,
+  vol         double precision,
+  q           double precision,  -- continuous dividend yield
+  option_type text,              -- 'call' or 'put'
+  position    integer            -- contracts, +100 long / -50 short
+);
+
+INSERT INTO options_book VALUES
+  ('AAPL 120C', 118.50, 120.0, 45.0/365, 0.05, 0.24, 0.005, 'call', 100),
+  ('AAPL 110P', 118.50, 110.0, 45.0/365, 0.05, 0.26, 0.005, 'put',  -50),
+  ('MSFT 430C', 425.00, 430.0, 30.0/365, 0.05, 0.21, 0.010, 'call',  40);
+
+SELECT
+  b.contract,
+  pgquant_bs_price(b.spot, b.strike, b.t, b.r, b.vol, b.option_type, b.q) AS price,
+  b.position * 100 * g.delta  AS pos_delta,   -- share-equivalent units
+  b.position * 100 * g.gamma  AS pos_gamma,
+  b.position * 100 * g.vega   AS pos_vega,
+  b.position * 100 * g.theta  AS pos_theta,   -- $ per year
+  b.position * 100 * g.rho    AS pos_rho
+FROM options_book b
+CROSS JOIN LATERAL pgquant_bs_greeks(b.spot, b.strike, b.t, b.r, b.vol, b.option_type, b.q) g
+ORDER BY b.contract;
+```
+
+### Book totals and a scenario P&L estimate
+
+```sql
+WITH risks AS (
+  SELECT
+    b.position * 100 * g.delta  AS pos_delta,
+    b.position * 100 * g.gamma  AS pos_gamma,
+    b.position * 100 * g.vega   AS pos_vega,
+    b.position * 100 * g.theta  AS pos_theta
+  FROM options_book b
+  CROSS JOIN LATERAL pgquant_bs_greeks(b.spot, b.strike, b.t, b.r, b.vol, b.option_type, b.q) g
+)
+SELECT
+  sum(pos_delta) AS book_delta,
+  sum(pos_gamma) AS book_gamma,
+  sum(pos_vega)  AS book_vega,
+  sum(pos_theta) AS book_theta,
+  sum(pos_delta) * 2.0 + 0.5 * sum(pos_gamma) * 4.0 + sum(pos_vega) * 0.01 + sum(pos_theta) / 365.0
+    AS est_pnl_spot_up2_vol_up1pt_one_day
+FROM risks;
+```
+
 ## Roadmap
 
-- **Greeks** — `pgquant_bs_greeks`: `TABLE(delta, gamma, vega, theta, rho)` for calls and puts.
 - **Implied volatility** — `pgquant_implied_volatility`: inverts the price with no-arbitrage bounds checks.
 - Backlog: American options (CRR binomial tree), Black-76 futures options, intrinsic-value/payoff helpers.
