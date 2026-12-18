@@ -5,10 +5,13 @@
 //! 2. [`greeks::pgquant_bs_greeks`] — delta, gamma, vega, theta, rho.
 //! 3. [`implied_volatility::pgquant_implied_volatility`] — invert the price
 //!    for volatility.
+//! 4. [`binomial::pgquant_binomial_american`] — American call/put pricing
+//!    (CRR binomial tree).
 //!
-//! Backlog: American options (CRR binomial tree), Black-76 futures options,
-//! intrinsic-value/payoff helpers, second-order Greeks.
+//! Backlog: Black-76 futures options, intrinsic-value/payoff helpers,
+//! second-order Greeks.
 
+pub mod binomial;
 pub mod black_scholes;
 pub mod greeks;
 pub mod implied_volatility;

@@ -168,6 +168,31 @@ Recovers the volatility implied by a market option price: the `σ` for which `pg
   ORDER BY quote.strike;
   ```
 
+## `pgquant_binomial_american`
+
+### `pgquant_binomial_american(spot DOUBLE PRECISION, strike DOUBLE PRECISION, time DOUBLE PRECISION, rate DOUBLE PRECISION, volatility DOUBLE PRECISION, option_type TEXT, dividend_yield DOUBLE PRECISION DEFAULT 0.0, steps INTEGER DEFAULT 500)`
+
+Prices an American call or put option with the Cox-Ross-Rubinstein binomial tree, checking early exercise at every node.
+
+- **Method:** `dt = time/steps`, `u = e^(σ·√dt)`, `d = 1/u`, `p = (e^((r−q)·dt) − d)/(u − d)`; backward induction `V = max(intrinsic, e^(−r·dt)·(p·V_up + (1−p)·V_down))` with terminal payoff equal to the intrinsic value.
+- **Arguments:**
+  - `spot`, `strike`, `time`, `rate`, `volatility`, `option_type`, `dividend_yield`: same conventions as `pgquant_bs_price`.
+  - `steps`: number of tree steps (default `500`, 1..=100000). More steps are more accurate but slower.
+- **Returns:** the American option price.
+- **Edge cases:**
+  - `time = 0` (expiry): intrinsic value — American equals European at expiry.
+  - `volatility = 0`: deterministic discounted intrinsic value (no uncertainty, no early-exercise premium).
+  - Extreme volatility making `u`/`d` non-finite raises `Option price overflowed: inputs are too extreme`; inputs so extreme that the risk-neutral probability leaves `[0, 1]` raise a clear error.
+- **Early exercise:** a no-dividend call never exercises early, so its price converges to `pgquant_bs_price` as `steps` grows; puts and dividend-paying calls carry an early-exercise premium.
+- **Example:**
+  ```sql
+  -- American put: worth more than the European put
+  SELECT pgquant_binomial_american(90.0, 100.0, 1.0, 0.05, 0.20, 'put');       -- ~10.4
+
+  -- No-dividend call: matches Black-Scholes
+  SELECT pgquant_binomial_american(100.0, 100.0, 1.0, 0.05, 0.20, 'call', 0.0, 1000);
+  ```
+
 ## Roadmap
 
-- Backlog: American options (CRR binomial tree), Black-76 futures options, intrinsic-value/payoff helpers, second-order Greeks.
+- Backlog: Black-76 futures options, intrinsic-value/payoff helpers, second-order Greeks.

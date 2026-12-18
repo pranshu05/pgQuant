@@ -53,6 +53,7 @@ The inspiration for starting this project was the course I have taken currently,
   - European call/put pricing with the Black-Scholes-Merton model (continuous dividend yield)
   - Black-Scholes Greeks (delta, gamma, vega, theta, rho)
   - Implied volatility (Brent root with no-arbitrage bounds)
+  - American call/put pricing (Cox-Ross-Rubinstein binomial tree)
 
 **Planned Features (WIP):**
 - **Cornish-Fisher VaR & ES:** Non-normal tail risk estimation using skewness and kurtosis adjustments.
