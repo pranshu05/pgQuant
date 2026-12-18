@@ -651,6 +651,38 @@ pub fn pgq_bs_price(
     )
 }
 
+/// `pgq_` alias for [`crate::derivatives::greeks::pgquant_bs_greeks`].
+#[allow(clippy::type_complexity)]
+#[pg_extern]
+pub fn pgq_bs_greeks(
+    spot: f64,
+    strike: f64,
+    time: f64,
+    rate: f64,
+    volatility: f64,
+    option_type: &str,
+    dividend_yield: default!(f64, 0.0),
+) -> TableIterator<
+    'static,
+    (
+        name!(delta, Option<f64>),
+        name!(gamma, Option<f64>),
+        name!(vega, Option<f64>),
+        name!(theta, Option<f64>),
+        name!(rho, Option<f64>),
+    ),
+> {
+    crate::derivatives::greeks::pgquant_bs_greeks(
+        spot,
+        strike,
+        time,
+        rate,
+        volatility,
+        option_type,
+        dividend_yield,
+    )
+}
+
 #[cfg(feature = "pg_test")]
 #[pg_schema]
 mod tests {
