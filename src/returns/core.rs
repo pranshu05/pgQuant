@@ -1,25 +1,49 @@
 use crate::spi_helpers::fetch_timeseries;
 use pgrx::prelude::*;
 
+#[derive(Debug, PartialEq)]
+pub enum PriceError {
+    InvalidCurrentPrice,
+    InvalidPreviousPrice,
+}
+
+impl std::fmt::Display for PriceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PriceError::InvalidCurrentPrice => {
+                write!(f, "Price p_t must be strictly positive and finite")
+            }
+            PriceError::InvalidPreviousPrice => {
+                write!(
+                    f,
+                    "Previous price p_t_minus_1 must be strictly positive and finite"
+                )
+            }
+        }
+    }
+}
+
 /// Standalone mathematical computation for log return of a single period.
-pub fn compute_log_return(p_t: f64, p_t_minus_1: f64) -> Result<f64, &'static str> {
-    if p_t <= 0.0 || p_t.is_nan() || p_t.is_infinite() {
-        return Err("Price p_t must be strictly positive and finite");
+pub fn compute_log_return(p_t: f64, p_t_minus_1: f64) -> Result<f64, PriceError> {
+    if p_t <= 0.0 || !p_t.is_finite() {
+        return Err(PriceError::InvalidCurrentPrice);
     }
-    if p_t_minus_1 <= 0.0 || p_t_minus_1.is_nan() || p_t_minus_1.is_infinite() {
-        return Err("Previous price p_t_minus_1 must be strictly positive and finite");
+    if p_t_minus_1 <= 0.0 || !p_t_minus_1.is_finite() {
+        return Err(PriceError::InvalidPreviousPrice);
     }
+
     Ok((p_t / p_t_minus_1).ln())
 }
 
 /// Standalone mathematical computation for simple return of a single period.
-pub fn compute_simple_return(p_t: f64, p_t_minus_1: f64) -> Result<f64, &'static str> {
-    if p_t <= 0.0 || p_t.is_nan() || p_t.is_infinite() {
-        return Err("Price p_t must be strictly positive and finite");
+pub fn compute_simple_return(p_t: f64, p_t_minus_1: f64) -> Result<f64, PriceError> {
+    if p_t <= 0.0 || !p_t.is_finite() {
+        return Err(PriceError::InvalidCurrentPrice);
     }
-    if p_t_minus_1 <= 0.0 || p_t_minus_1.is_nan() || p_t_minus_1.is_infinite() {
-        return Err("Previous price p_t_minus_1 must be strictly positive and finite");
+    if p_t_minus_1 <= 0.0 || !p_t_minus_1.is_finite() {
+        return Err(PriceError::InvalidPreviousPrice);
     }
+
     Ok((p_t - p_t_minus_1) / p_t_minus_1)
 }
 
@@ -36,7 +60,13 @@ pub fn compute_annualize_simple(daily_return: f64, trading_days: i32) -> Result<
     if daily_return <= -1.0 {
         return Err("Daily return must be greater than -1");
     }
-    Ok((1.0 + daily_return).powi(trading_days) - 1.0)
+    let result = (1.0 + daily_return).powi(trading_days) - 1.0;
+
+    if !result.is_finite() {
+        return Err("Annualized return must be finite");
+    }
+
+    Ok(result)
 }
 
 /// Standalone mathematical computation for annualizing daily log return.
@@ -48,23 +78,47 @@ pub fn compute_annualize_log(daily_return: f64, trading_days: i32) -> Result<f64
     if !daily_return.is_finite() {
         return Err("Daily return must be finite");
     }
-    Ok(daily_return * (trading_days as f64))
+    let result = daily_return * (trading_days as f64);
+
+    if !result.is_finite() {
+        return Err("Annualized return must be finite");
+    }
+
+    Ok(result)
 }
 
-/// Standalone mathematical computation for cumulative simple return.
+/// Computes the cumulative simple return from an array of simple returns.
+///
+/// Returns `0.0` when the input array is empty.
 pub fn compute_cumulative_simple_return(returns: &[f64]) -> Result<f64, &'static str> {
-    if returns.iter().any(|&r| r.is_nan()) {
-        return Err("Returns must not contain NaN");
+    if returns.iter().any(|&r| !r.is_finite()) {
+        return Err("Returns must be finite");
     }
-    Ok(returns.iter().fold(1.0, |acc, &r| acc * (1.0 + r)) - 1.0)
+
+    let result = returns.iter().fold(1.0, |acc, &r| acc * (1.0 + r)) - 1.0;
+
+    if !result.is_finite() {
+        return Err("Cumulative return must be finite");
+    }
+
+    Ok(result)
 }
 
-/// Standalone mathematical computation for cumulative log return.
+/// Computes the cumulative log return from an array of log returns.
+///
+/// Returns `0.0` when the input array is empty.
 pub fn compute_cumulative_log_return(returns: &[f64]) -> Result<f64, &'static str> {
-    if returns.iter().any(|&r| r.is_nan()) {
-        return Err("Returns must not contain NaN");
+    if returns.iter().any(|&r| !r.is_finite()) {
+        return Err("Returns must be finite");
     }
-    Ok(returns.iter().sum())
+
+    let result: f64 = returns.iter().sum();
+
+    if !result.is_finite() {
+        return Err("Cumulative return must be finite");
+    }
+
+    Ok(result)
 }
 
 /// Computes the log return of a single period given p_t and p_t_minus_1.
@@ -110,14 +164,14 @@ pub fn pgquant_log_returns(
         if current.0 == prev.0 {
             let log_ret = match compute_log_return(current.2, prev.2) {
                 Ok(value) => value,
-                Err(e) if e.starts_with("Price p_t") => {
+                Err(PriceError::InvalidCurrentPrice) => {
                     pgrx::error!("pgquant_log_returns: price for {} on {} must be strictly positive and finite", current.0, current.1);
                 }
-                Err(_) => {
+
+                Err(PriceError::InvalidPreviousPrice) => {
                     pgrx::error!("pgquant_log_returns: previous price for {} on {} must be strictly positive and finite", prev.0, prev.1);
                 }
             };
-
             results.push((current.0, current.1, log_ret));
             prev.2 = current.2;
         } else {
@@ -171,14 +225,15 @@ pub fn pgquant_simple_returns(
         if current.0 == prev.0 {
             let simple_ret = match compute_simple_return(current.2, prev.2) {
                 Ok(value) => value,
-                Err(e) if e.starts_with("Price p_t") => {
+
+                Err(PriceError::InvalidCurrentPrice) => {
                     pgrx::error!("pgquant_simple_returns: price for {} on {} must be strictly positive and finite", current.0, current.1);
                 }
-                Err(_) => {
+
+                Err(PriceError::InvalidPreviousPrice) => {
                     pgrx::error!("pgquant_simple_returns: previous price for {} on {} must be strictly positive and finite", prev.0, prev.1);
                 }
             };
-
             results.push((current.0, current.1, simple_ret));
             prev.2 = current.2;
         } else {
@@ -235,11 +290,26 @@ mod unit_tests {
 
     #[test]
     fn test_returns_validation() {
-        assert!(compute_log_return(-1.0, 100.0).is_err());
-        assert!(compute_log_return(100.0, 0.0).is_err());
-        assert!(compute_log_return(f64::NAN, 100.0).is_err());
-        assert!(compute_simple_return(-1.0, 100.0).is_err());
-        assert!(compute_simple_return(100.0, 0.0).is_err());
+        assert_eq!(
+            compute_log_return(-1.0, 100.0),
+            Err(PriceError::InvalidCurrentPrice)
+        );
+        assert_eq!(
+            compute_log_return(f64::NAN, 100.0),
+            Err(PriceError::InvalidCurrentPrice)
+        );
+        assert_eq!(
+            compute_log_return(100.0, 0.0),
+            Err(PriceError::InvalidPreviousPrice)
+        );
+        assert_eq!(
+            compute_simple_return(-1.0, 100.0),
+            Err(PriceError::InvalidCurrentPrice)
+        );
+        assert_eq!(
+            compute_simple_return(100.0, 0.0),
+            Err(PriceError::InvalidPreviousPrice)
+        );
     }
 
     #[test]
@@ -427,7 +497,8 @@ mod tests {
 
         let _results: Vec<_> = pgquant_simple_returns(query).collect();
     }
-    
+
+    #[pg_test]
     fn test_pgquant_log_returns_numeric_prices() {
         // numeric is what real price tables usually use; the SPI helper must
         // accept it alongside double precision.
@@ -517,6 +588,98 @@ mod tests {
     }
 
     #[pg_test]
+    #[should_panic(expected = "pgquant_log_returns: price for AAPL")]
+    fn test_pgquant_log_returns_zero_price() {
+        Spi::run(
+            "CREATE TEMP TABLE test_zero_prices (
+                symbol text,
+                date date,
+                price double precision
+            );",
+        )
+        .unwrap();
+
+        Spi::run(
+            "INSERT INTO test_zero_prices VALUES
+            ('AAPL', '2026-10-01', 150.0),
+            ('AAPL', '2026-10-02', 0.0);",
+        )
+        .unwrap();
+
+        let query = "SELECT symbol, date, price FROM test_zero_prices ORDER BY symbol, date;";
+        let _results: Vec<_> = pgquant_log_returns(query).collect();
+    }
+
+    #[pg_test]
+    #[should_panic(expected = "pgquant_log_returns: price for AAPL")]
+    fn test_pgquant_log_returns_negative_price() {
+        Spi::run(
+            "CREATE TEMP TABLE test_negative_prices (
+                symbol text,
+                date date,
+                price double precision
+            );",
+        )
+        .unwrap();
+
+        Spi::run(
+            "INSERT INTO test_negative_prices VALUES
+            ('AAPL', '2026-10-01', 150.0),
+            ('AAPL', '2026-10-02', -10.0);",
+        )
+        .unwrap();
+
+        let query = "SELECT symbol, date, price FROM test_negative_prices ORDER BY symbol, date;";
+        let _results: Vec<_> = pgquant_log_returns(query).collect();
+    }
+
+    #[pg_test]
+    #[should_panic(expected = "pgquant_simple_returns: price for AAPL")]
+    fn test_pgquant_simple_returns_zero_price() {
+        Spi::run(
+            "CREATE TEMP TABLE test_zero_prices (
+                symbol text,
+                date date,
+                price double precision
+            );",
+        )
+        .unwrap();
+
+        Spi::run(
+            "INSERT INTO test_zero_prices VALUES
+            ('AAPL', '2026-10-01', 150.0),
+            ('AAPL', '2026-10-02', 0.0);",
+        )
+        .unwrap();
+
+        let query = "SELECT symbol, date, price FROM test_zero_prices ORDER BY symbol, date;";
+        let _results: Vec<_> = pgquant_simple_returns(query).collect();
+    }
+
+    #[pg_test]
+    #[should_panic(expected = "pgquant_simple_returns: price for AAPL")]
+    fn test_pgquant_simple_returns_negative_price() {
+        Spi::run(
+            "CREATE TEMP TABLE test_negative_prices (
+                symbol text,
+                date date,
+                price double precision
+            );",
+        )
+        .unwrap();
+
+        Spi::run(
+            "INSERT INTO test_negative_prices VALUES
+            ('AAPL', '2026-10-01', 150.0),
+            ('AAPL', '2026-10-02', -10.0);",
+        )
+        .unwrap();
+
+        let query = "SELECT symbol, date, price FROM test_negative_prices ORDER BY symbol, date;";
+        let _results: Vec<_> = pgquant_simple_returns(query).collect();
+    }
+
+    #[pg_test]
     fn test_annualize_simple() {
         let ret = pgquant_annualize_simple(0.001, 252);
         let expected = (1.001_f64).powi(252) - 1.0;
@@ -578,6 +741,18 @@ mod tests {
     }
 
     #[pg_test]
+    #[should_panic(expected = "pgquant_annualize_simple: Annualized return must be finite")]
+    fn test_pgquant_annualize_simple_overflow() {
+        pgquant_annualize_simple(1e5, 252);
+    }
+
+    #[pg_test]
+    #[should_panic(expected = "pgquant_annualize_log: Annualized return must be finite")]
+    fn test_pgquant_annualize_log_overflow() {
+        pgquant_annualize_log(1e306, 252);
+    }
+
+    #[pg_test]
     fn test_cumulative_simple() {
         let returns = vec![0.01, -0.02, 0.03];
         let ret = pgquant_cumulative_simple_return(returns);
@@ -604,14 +779,50 @@ mod tests {
     }
 
     #[pg_test]
-    #[should_panic(expected = "pgquant_cumulative_simple_return: Returns must not contain NaN")]
+    #[should_panic(expected = "pgquant_cumulative_simple_return: Returns must be finite")]
     fn test_pgquant_cumulative_simple_nan_input() {
         pgquant_cumulative_simple_return(vec![0.1, f64::NAN]);
     }
 
     #[pg_test]
-    #[should_panic(expected = "pgquant_cumulative_log_return: Returns must not contain NaN")]
+    #[should_panic(expected = "pgquant_cumulative_log_return: Returns must be finite")]
     fn test_pgquant_cumulative_log_nan_input() {
         pgquant_cumulative_log_return(vec![0.1, f64::NAN]);
+    }
+
+    #[pg_test]
+    #[should_panic(expected = "pgquant_cumulative_simple_return: Returns must be finite")]
+    fn test_pgquant_cumulative_simple_positive_infinity() {
+        pgquant_cumulative_simple_return(vec![0.1, f64::INFINITY]);
+    }
+
+    #[pg_test]
+    #[should_panic(expected = "pgquant_cumulative_simple_return: Returns must be finite")]
+    fn test_pgquant_cumulative_simple_negative_infinity() {
+        pgquant_cumulative_simple_return(vec![0.1, f64::NEG_INFINITY]);
+    }
+
+    #[pg_test]
+    #[should_panic(expected = "pgquant_cumulative_log_return: Returns must be finite")]
+    fn test_pgquant_cumulative_log_positive_infinity() {
+        pgquant_cumulative_log_return(vec![0.1, f64::INFINITY]);
+    }
+
+    #[pg_test]
+    #[should_panic(expected = "pgquant_cumulative_log_return: Returns must be finite")]
+    fn test_pgquant_cumulative_log_negative_infinity() {
+        pgquant_cumulative_log_return(vec![0.1, f64::NEG_INFINITY]);
+    }
+
+    #[pg_test]
+    #[should_panic(expected = "pgquant_cumulative_simple_return: Cumulative return must be finite")]
+    fn test_pgquant_cumulative_simple_overflow() {
+        pgquant_cumulative_simple_return(vec![f64::MAX, f64::MAX]);
+    }
+
+    #[pg_test]
+    #[should_panic(expected = "pgquant_cumulative_log_return: Cumulative return must be finite")]
+    fn test_pgquant_cumulative_log_overflow() {
+        pgquant_cumulative_log_return(vec![f64::MAX, f64::MAX]);
     }
 }
