@@ -384,6 +384,25 @@ mod tests {
     }
 
     #[pg_test]
+    fn test_pgquant_implied_volatility_independent_reference() {
+        // Prices computed by an independent erf-based implementation; the
+        // SQL function must recover the volatilities they were priced with.
+        let iv_call: f64 = Spi::get_one::<f64>(
+            "SELECT pgquant_implied_volatility(8.465348524454015, 100.0, 105.0, 0.5, 0.03, 'call', 0.02)",
+        )
+        .unwrap()
+        .unwrap();
+        assert!((iv_call - 0.37).abs() < 1e-6, "iv_call = {}", iv_call);
+
+        let iv_put: f64 = Spi::get_one::<f64>(
+            "SELECT pgquant_implied_volatility(26.269757586684470, 105.0, 100.0, 0.75, 0.01, 'put', 0.015)",
+        )
+        .unwrap()
+        .unwrap();
+        assert!((iv_put - 0.83).abs() < 1e-6, "iv_put = {}", iv_put);
+    }
+
+    #[pg_test]
     fn test_pgquant_implied_volatility_strict_null() {
         // Non-optional arguments are STRICT: a NULL input yields NULL.
         let n: Option<f64> = Spi::get_one::<f64>(
