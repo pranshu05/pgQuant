@@ -126,13 +126,31 @@ pub fn compute_bs_price(
         return Ok(deterministic.max(0.0));
     }
 
+    // Extreme inputs: sigma (or sigma^2·T/2) so large that the quadratic
+    // term in d1 overflows. The option is then at its sigma -> infinity
+    // limit: call -> S·e^-qT, put -> K·e^-rT. Non-finite discount factors
+    // have no meaningful limit, so they error below.
+    let total = (rate - dividend_yield + 0.5 * volatility * volatility) * time;
+    let denom = volatility * time.sqrt();
+    if !denom.is_finite() || total.is_infinite() {
+        if total > 0.0 && df_q.is_finite() && df_r.is_finite() {
+            return Ok(if is_call { spot * df_q } else { strike * df_r });
+        }
+        return Err("Option price overflowed: inputs are too extreme");
+    }
+
     let (d1, d2) = bs_d1_d2(spot, strike, time, rate, volatility, dividend_yield);
 
-    if is_call {
-        Ok(spot * df_q * norm_cdf(d1) - strike * df_r * norm_cdf(d2))
+    let price = if is_call {
+        spot * df_q * norm_cdf(d1) - strike * df_r * norm_cdf(d2)
     } else {
-        Ok(strike * df_r * norm_cdf(-d2) - spot * df_q * norm_cdf(-d1))
+        strike * df_r * norm_cdf(-d2) - spot * df_q * norm_cdf(-d1)
+    };
+
+    if !price.is_finite() {
+        return Err("Option price overflowed: inputs are too extreme");
     }
+    Ok(price)
 }
 
 /// Prices a European call or put option with the Black-Scholes-Merton model.
@@ -291,6 +309,28 @@ mod unit_tests {
 
         let otm_put = compute_bs_price(100.0, 90.0, 1.0, 0.05, 0.0, false, 0.02).unwrap();
         assert_eq!(otm_put, 0.0);
+    }
+
+    #[test]
+    fn test_extreme_volatility_sigma_infinity_limit() {
+        // sigma so large the quadratic term overflows: the price is at its
+        // sigma -> infinity limit, call -> S·e^-qT, put -> K·e^-rT.
+        let call = compute_bs_price(100.0, 90.0, 4.0, 0.05, 1e308, true, 0.02).unwrap();
+        assert_eq!(call, 100.0 * (-0.08_f64).exp());
+
+        let put = compute_bs_price(100.0, 90.0, 4.0, 0.05, 1e308, false, 0.02).unwrap();
+        assert_eq!(put, 90.0 * (-0.20_f64).exp());
+
+        // sigma^2/2 alone overflows while sigma·sqrt(T) stays finite.
+        let call2 = compute_bs_price(100.0, 90.0, 1.0, 0.05, 1e200, true, 0.0).unwrap();
+        assert_eq!(call2, 100.0);
+    }
+
+    #[test]
+    fn test_extreme_rate_overflows_to_error() {
+        // df_r = e^1000 overflows to infinity; there is no clean limit.
+        let err = compute_bs_price(100.0, 100.0, 1.0, -1000.0, 0.2, true, 0.0).unwrap_err();
+        assert_eq!(err, "Option price overflowed: inputs are too extreme");
     }
 
     #[test]
@@ -460,6 +500,22 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(defaulted, explicit);
+    }
+
+    #[pg_test]
+    fn test_pgquant_bs_price_sigma_infinity_limit() {
+        // Extreme sigma: the SQL price must land on the sigma-infinity limit.
+        let call: f64 = Spi::get_one::<f64>(
+            "SELECT pgquant_bs_price(100.0, 90.0, 4.0, 0.05, 1e308, 'call', 0.02)",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(call, 100.0 * (-0.08_f64).exp());
+    }
+
+    #[pg_test(error = "Option price overflowed: inputs are too extreme")]
+    fn test_pgquant_bs_price_overflow_error() {
+        pgquant_bs_price(100.0, 100.0, 1.0, -1000.0, 0.2, "call", 0.0);
     }
 
     #[pg_test]
