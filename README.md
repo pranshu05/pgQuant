@@ -52,6 +52,7 @@ The inspiration for starting this project was the course I have taken currently,
 - **[Derivatives (docs/derivatives.md)](docs/derivatives.md):**
   - European call/put pricing with the Black-Scholes-Merton model (continuous dividend yield)
   - Black-Scholes Greeks (delta, gamma, vega, theta, rho)
+  - Implied volatility (Brent root with no-arbitrage bounds)
 
 **Planned Features (WIP):**
 - **Cornish-Fisher VaR & ES:** Non-normal tail risk estimation using skewness and kurtosis adjustments.
