@@ -366,6 +366,54 @@ mod unit_tests {
     }
 
     #[test]
+    fn test_hull_greek_values() {
+        // Independently derived with an erf-based reference implementation.
+        // theta uses the time-decay convention (negative of dPrice/dT).
+        let g = compute_bs_greeks(42.0, 40.0, 0.5, 0.10, 0.20, true, 0.0).unwrap();
+        assert!((g.delta.unwrap() - 0.779131290943).abs() < 1e-9, "delta");
+        assert!((g.gamma.unwrap() - 0.049962670406).abs() < 1e-9, "gamma");
+        assert!((g.vega.unwrap() - 8.813415059603).abs() < 1e-8, "vega");
+        assert!((g.theta.unwrap() - -4.559092194593).abs() < 1e-8, "theta");
+        assert!((g.rho.unwrap() - 13.982045913360).abs() < 1e-9, "rho");
+
+        let p = compute_bs_greeks(42.0, 40.0, 0.5, 0.10, 0.20, false, 0.0).unwrap();
+        assert!(
+            (p.delta.unwrap() - -0.220868709057).abs() < 1e-9,
+            "put delta"
+        );
+        assert_eq!(p.gamma, g.gamma);
+        assert_eq!(p.vega, g.vega);
+        assert!(
+            (p.theta.unwrap() - -0.754174496590).abs() < 1e-8,
+            "put theta"
+        );
+        assert!((p.rho.unwrap() - -5.042542576654).abs() < 1e-9, "put rho");
+    }
+
+    #[test]
+    fn test_dividend_greek_values() {
+        // S=K=100, T=1, r=0.05, sigma=0.20, q=0.03: d1 = 0.2, d2 = 0.
+        // Reference values from the same independent erf implementation.
+        let g = compute_bs_greeks(100.0, 100.0, 1.0, 0.05, 0.20, true, 0.03).unwrap();
+        assert!((g.delta.unwrap() - 0.562139997790).abs() < 1e-9, "delta");
+        assert!((g.gamma.unwrap() - 0.018974281790).abs() < 1e-9, "gamma");
+        assert!((g.vega.unwrap() - 37.948563579526).abs() < 1e-8, "vega");
+        assert!((g.theta.unwrap() - -4.486509925835).abs() < 1e-8, "theta");
+        assert!((g.rho.unwrap() - 47.561471225036).abs() < 1e-9, "rho");
+
+        let p = compute_bs_greeks(100.0, 100.0, 1.0, 0.05, 0.20, false, 0.03).unwrap();
+        assert!(
+            (p.delta.unwrap() - -0.408305535759).abs() < 1e-9,
+            "put delta"
+        );
+        assert!(
+            (p.theta.unwrap() - -2.641699403977).abs() < 1e-8,
+            "put theta"
+        );
+        assert!((p.rho.unwrap() - -47.561471225036).abs() < 1e-9, "put rho");
+    }
+
+    #[test]
     fn test_validation_errors() {
         let err = compute_bs_greeks(0.0, 100.0, 1.0, 0.05, 0.2, true, 0.0).unwrap_err();
         assert_eq!(err, "Spot price must be greater than 0");
