@@ -35,7 +35,7 @@ pub fn risk_parity_ccd(cov: &DMatrix<f64>, max_iters: usize, tol: f64) -> Result
         y[i] = s;
     }
 
-    for _ in 0..max_iters {
+    for sweep in 1..=max_iters {
         #[cfg(not(test))]
         pgrx::check_for_interrupts!();
         let mut max_rel_diff = 0.0;
@@ -65,15 +65,32 @@ pub fn risk_parity_ccd(cov: &DMatrix<f64>, max_iters: usize, tol: f64) -> Result
             }
         }
 
-        if max_rel_diff < tol {
+        // Small coordinate changes alone can be misleading for nearly
+        // offsetting assets. Recompute from the input, not the running y,
+        // so accumulated update error cannot mask an unbalanced portfolio.
+        if max_rel_diff < tol || sweep == max_iters {
             let sum_x: f64 = x.iter().sum();
-            return Ok(x.into_iter().map(|xi| xi / sum_x).collect());
+            let weights: Vec<_> = x.iter().map(|xi| xi / sum_x).collect();
+            let w = nalgebra::DVector::from_column_slice(&weights);
+            let contributions = (cov * &w).component_mul(&w);
+            let variance = contributions.sum();
+            if variance.is_finite()
+                && variance > 0.0
+                && weights.iter().all(|w| w.is_finite() && *w > 0.0)
+                && contributions
+                    .iter()
+                    .all(|rc| (rc / variance - b_i).abs() <= 1e-6 * b_i)
+            {
+                return Ok(weights);
+            }
+            if max_rel_diff == 0.0 {
+                break;
+            }
         }
     }
-
-    // Even if max_iters reached, normalize and return current best estimate
-    let sum_x: f64 = x.iter().sum();
-    Ok(x.into_iter().map(|xi| xi / sum_x).collect())
+    Err(format!(
+        "Risk parity failed to converge within {max_iters} sweeps: equal risk budgets not achieved"
+    ))
 }
 
 /// Standalone mathematical computation for Risk Parity (Equal Risk Contribution).
@@ -111,7 +128,10 @@ pub fn compute_risk_parity(cov_matrix: &[f64]) -> Result<Vec<f64>, String> {
         }
     }
 
-    risk_parity_ccd(&cov, 1000, 1e-12)
+    // Give small, nearly hedged portfolios more iterations while bounding
+    // the extra quadratic work. Large panels retain the original budget.
+    let sweeps = (4_500_000 / total).clamp(1_000, 500_000);
+    risk_parity_ccd(&cov, sweeps, 1e-12)
 }
 
 /// Calculates risk parity (Equal Risk Contribution) portfolio weights.
@@ -124,8 +144,7 @@ pub fn compute_risk_parity(cov_matrix: &[f64]) -> Result<Vec<f64>, String> {
 ///   min_{x > 0} (1/2 * x^T Σ x - sum_{i=1}^N b_i * ln(x_i)), where b_i = 1/N
 ///
 /// Uses Cyclical Coordinate Descent (CCD, Griveau-Billion et al., 2013) with
-/// closed-form single-coordinate quadratic updates for guaranteed global convergence
-/// in 10-20 iterations.
+/// a final check of the relative risk budget error for every asset.
 ///
 /// Arguments: cov_matrix
 /// Returns: An array of optimal risk parity weights
@@ -134,42 +153,6 @@ pub fn pgquant_risk_parity_optimize(cov_matrix: Vec<f64>) -> Result<Vec<f64>, pg
     let weights = compute_risk_parity(&cov_matrix).unwrap_or_else(|e| {
         pgrx::error!("{}", e);
     });
-
-    let n = weights.len();
-    if n > 1 {
-        let cov = DMatrix::from_row_slice(n, n, &cov_matrix);
-        let mut sigma_w = vec![0.0; n];
-        for (i, elem) in sigma_w.iter_mut().enumerate().take(n) {
-            let mut s = 0.0;
-            for (j, &wj) in weights.iter().enumerate().take(n) {
-                s += cov[(i, j)] * wj;
-            }
-            *elem = s;
-        }
-
-        let port_var: f64 = weights
-            .iter()
-            .zip(sigma_w.iter())
-            .map(|(&wi, &swi)| wi * swi)
-            .sum();
-        let target_rc = port_var / n as f64;
-
-        let max_deviation = (0..n)
-            .map(|i| {
-                let rc_i = weights[i] * sigma_w[i];
-                (rc_i - target_rc).abs()
-            })
-            .fold(0.0f64, f64::max);
-
-        // If the maximum deviation in risk contribution is more than 1% of
-        // portfolio variance, the optimizer has not converged well enough.
-        if max_deviation > 0.01 * port_var {
-            pgrx::warning!(
-                "Risk parity optimizer converged with residual deviation {:.2e}. Results may be approximate.",
-                max_deviation
-            );
-        }
-    }
 
     Ok(weights)
 }
@@ -191,6 +174,43 @@ mod unit_tests {
             .zip(sigma_w.iter())
             .map(|(&w, &sw)| w * sw)
             .collect()
+    }
+
+    #[test]
+    fn rejects_unbalanced_iterate_at_iteration_limit() {
+        let cov = DMatrix::from_row_slice(3, 3, &[1., -0.9999, 0., -0.9999, 1., 0., 0., 0., 1.]);
+        assert!(risk_parity_ccd(&cov, 1000, 1e-12)
+            .unwrap_err()
+            .contains("failed to converge"));
+    }
+
+    #[test]
+    fn offsetting_pair_has_equal_risk_budgets_in_any_position() {
+        for rho in [-0.99_f64, -0.999, -0.9999, -0.99999] {
+            for independent in 0..3 {
+                let mut cov = [0.; 9];
+                for i in 0..3 {
+                    for j in 0..3 {
+                        cov[3 * i + j] = if i == j {
+                            1.
+                        } else if i == independent || j == independent {
+                            0.
+                        } else {
+                            rho
+                        };
+                    }
+                }
+                let w = compute_risk_parity(&cov).unwrap();
+                let rc = risk_contributions(&w, &cov);
+                let total: f64 = rc.iter().sum();
+                let ratio = (1.0 + rho).sqrt();
+                assert!((w.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+                assert!((w[independent] - ratio / (2. + ratio)).abs() < 1e-8);
+                for value in rc {
+                    assert!((value / total - 1. / 3.).abs() < 1e-6);
+                }
+            }
+        }
     }
 
     #[test]
@@ -301,5 +321,19 @@ mod unit_tests {
             let rel_diff = (rci - mean_rc).abs() / mean_rc;
             assert!(rel_diff < 1e-6);
         }
+    }
+}
+
+#[cfg(feature = "pg_test")]
+#[pg_schema]
+mod tests {
+    use super::*;
+
+    #[pg_test]
+    fn risk_parity_hedged_portfolio() {
+        let weights =
+            pgquant_risk_parity_optimize(vec![1., -0.9999, 0., -0.9999, 1., 0., 0., 0., 1.])
+                .unwrap();
+        assert!((weights[2] - 1. / 201.).abs() < 1e-8);
     }
 }

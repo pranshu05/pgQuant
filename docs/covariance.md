@@ -4,6 +4,7 @@ This module contains functions for computing the sample, shrinkage, and exponent
 
 ### `pgquant_sample_cov(query TEXT)`
 Computes the sample covariance matrix for a panel of returns using list-wise deletion (only dates where all queried symbols have data are included). 
+The calculation centers each column before taking cross-products and divides by the number of common dates minus one. This preserves small variances when returns have a nonzero mean.
 
 - **Arguments:**
   - `query`: A string containing a SQL query that returns exactly three columns: `(symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC)`.
