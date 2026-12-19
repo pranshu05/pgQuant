@@ -101,7 +101,7 @@ Once optimal $x^*$ is found, the normalized portfolio weights are $w_i = x_i^* /
 
 **How it works:** Internally, the optimizer uses **Cyclical Coordinate Descent (CCD)** (Griveau-Billion et al., 2013). Each asset's coordinate update has a closed-form quadratic root:
 $$x_i = \frac{-\sum_{j \ne i} \Sigma_{ij} x_j + \sqrt{\left(\sum_{j \ne i} \Sigma_{ij} x_j\right)^2 + 4 \Sigma_{ii} / N}}{2 \Sigma_{ii}}$$
-This guarantees global convergence in 10–20 iterations without numerical stagnation, scaling efficiently to $N = 100+$ assets.
+The solver checks each normalized risk contribution against 1/N with a relative tolerance of 1e-6. Nearly offsetting positions may require more iterations. If the bounded iteration budget cannot achieve that accuracy, the function raises a convergence error.
 
 ```sql
 -- 3-asset risk parity portfolio
@@ -137,7 +137,7 @@ SELECT pgquant_risk_parity_optimize(cov_matrix) FROM cov;
 - Higher-variance assets receive lower weights
 - Each asset contributes equally to total portfolio risk
 - For uncorrelated assets, weights are proportional to $1/\sigma_i$
-- The optimizer initializes from the inverse-volatility heuristic and converges to machine precision
+- The optimizer initializes from the inverse-volatility heuristic
 
 
 ## Hierarchical Risk Parity (HRP)
