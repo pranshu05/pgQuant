@@ -113,7 +113,11 @@ SELECT symbol,
        DATE '2026-01-01' + i AS date,
        (100 + 10 * sin(i * drift) + i * drift)::double precision AS price
 FROM generate_series(1, 60) AS g(i)
-CROSS JOIN (VALUES ('ALFA', 0.3::float8), ('BETA', -0.2::float8), ('GAMA', 0.5::float8)) AS t(symbol, drift);
+CROSS JOIN (VALUES
+    ('ALFA',  0.3::float8),
+    ('BETA', -0.2::float8),
+    ('GAMA',  0.5::float8)
+) AS t(symbol, drift);
 
 -- Simple returns straight out of the price query.
 CREATE TEMP TABLE rets AS
