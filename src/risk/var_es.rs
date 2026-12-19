@@ -4,6 +4,12 @@ use statrs::distribution::{Continuous, ContinuousCDF, Normal, StudentsT};
 /// Standalone mathematical computation for the historical VaR and ES of a
 /// return series in a single pass.
 ///
+/// Quantile convention: with `alpha = 1 - confidence`, the threshold is the
+/// `k`-th smallest return where `k = max(1, round(alpha·n))` (nearest rank,
+/// clamped to at least one observation); the ES averages the `k` smallest
+/// returns, the VaR threshold included. This is not the same as SQL's
+/// `percentile_disc`/`percentile_cont`.
+///
 /// One quickselect finds the k-th smallest return (the VaR threshold) and
 /// partitions everything below it to the left, so the ES — the average of
 /// the `k` smallest returns — needs only the left-hand sum plus the
