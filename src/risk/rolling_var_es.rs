@@ -1,4 +1,4 @@
-use crate::risk::var_es::{compute_es_historical, compute_var_historical};
+use crate::risk::var_es::compute_var_es_historical;
 use crate::spi_helpers::fetch_timeseries;
 use pgrx::prelude::*;
 use std::collections::VecDeque;
@@ -39,11 +39,10 @@ pub fn compute_rolling_var_es_series(
         window_vals.push_back(value);
 
         if window_vals.len() == window {
-            // The scalar functions take the window by value and reorder it in
-            // place, so each gets its own copy of the same slice.
+            // One copy, one quickselect: the combined helper returns both
+            // the VaR threshold and the ES tail average in a single pass.
             let window_vec: Vec<f64> = window_vals.iter().copied().collect();
-            let var = compute_var_historical(window_vec.clone(), confidence)?;
-            let es = compute_es_historical(window_vec, confidence)?;
+            let (var, es) = compute_var_es_historical(window_vec, confidence)?;
             results.push((var, es));
         }
     }
