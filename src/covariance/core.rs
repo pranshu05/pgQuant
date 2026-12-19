@@ -65,19 +65,21 @@ pub fn compute_sample_cov_internal(query: &str) -> CovInternalResult {
         None => return Ok(None),
     };
 
-    let num_dates = returns_matrix.nrows();
-    let num_symbols = symbols.len();
+    Ok(Some((symbols, sample_covariance(returns_matrix))))
+}
 
-    let mut sums = nalgebra::DVector::zeros(num_symbols);
-    for j in 0..num_symbols {
-        sums[j] = returns_matrix.column(j).sum();
+// Center before forming the Gram matrix. Subtracting two raw moments
+// can lose the entire variance of a nearly constant return series.
+fn sample_covariance(mut returns: DMatrix<f64>) -> DMatrix<f64> {
+    let t = returns.nrows() as f64;
+    for mut column in returns.column_iter_mut() {
+        // Shift first so even a repeated, inexact decimal centers to zero.
+        let origin = column[0];
+        column.add_scalar_mut(-origin);
+        let mean = column.sum() / t;
+        column.add_scalar_mut(-mean);
     }
-
-    let xt_x = returns_matrix.tr_mul(&returns_matrix);
-    let s_st = &sums * sums.transpose();
-    let cov_matrix = (xt_x - s_st / (num_dates as f64)) / ((num_dates - 1) as f64);
-
-    Ok(Some((symbols, cov_matrix)))
+    returns.tr_mul(&returns) / (t - 1.0)
 }
 
 /// Computes the Ledoit-Wolf shrinkage covariance matrix towards a scaled identity
@@ -99,7 +101,9 @@ pub fn compute_shrinkage_cov_lw_from_matrix(
         return Err("Need at least 2 symbols to compute covariance");
     }
     if num_dates < 3 {
-        return Err("Need at least 3 overlapping dates to compute Ledoit-Wolf shrinkage covariance");
+        return Err(
+            "Need at least 3 overlapping dates to compute Ledoit-Wolf shrinkage covariance",
+        );
     }
 
     for j in 0..num_symbols {
@@ -312,6 +316,23 @@ mod tests {
     use super::*;
 
     #[pg_test]
+    fn sample_covariance_matches_postgres_and_feeds_hrp() {
+        let query = "SELECT s, DATE '2026-01-01' + i, r::float8 FROM
+            (VALUES ('A',0,0.000999999999), ('A',1,0.001), ('A',2,0.001000000001),
+                    ('B',0,1e-12), ('B',1,-2e-12), ('B',2,1e-12)) AS v(s,i,r)";
+        let (_, matrix) = pgquant_sample_cov_matrix(query).unwrap().next().unwrap();
+        let weights = crate::optimization::hrp::compute_hrp(&matrix).unwrap();
+        assert!((weights[0] - 0.75).abs() < 1e-7);
+        let reference = Spi::get_one::<f64>(
+            "SELECT covar_samp(a::float8,b::float8) FROM (VALUES (1,2),(2,4),(4,5)) v(a,b)",
+        )
+        .unwrap()
+        .unwrap();
+        let ordinary = DMatrix::from_row_slice(3, 2, &[1., 2., 2., 4., 4., 5.]);
+        assert!((sample_covariance(ordinary)[(0, 1)] - reference).abs() < 1e-12);
+    }
+
+    #[pg_test]
     fn test_pgquant_sample_cov() {
         Spi::run("CREATE TEMP TABLE cov_test (symbol text, date date, ret double precision);")
             .unwrap();
@@ -399,6 +420,26 @@ mod unit_tests {
     use super::*;
 
     #[test]
+    fn sample_covariance_preserves_small_variances_after_translation() {
+        let mut x = DMatrix::from_column_slice(3, 2, &[-1e-12, 0., 1e-12, 1e-12, -2e-12, 1e-12]);
+        let baseline = sample_covariance(x.clone());
+        x.column_mut(0).add_scalar_mut(0.001);
+        let cov = sample_covariance(x);
+        assert!((cov[(0, 0)] / 1e-24 - 1.0).abs() < 1e-6);
+        assert!((&cov - baseline).norm() < 1e-30);
+        assert_eq!(cov, cov.transpose());
+        assert!(cov.cholesky().is_some());
+    }
+
+    #[test]
+    fn constant_columns_center_exactly() {
+        assert_eq!(
+            sample_covariance(DMatrix::from_element(100, 2, 0.1)),
+            DMatrix::zeros(2, 2)
+        );
+    }
+
+    #[test]
     fn test_shrinkage_cov_lw_exact_2x3() {
         let returns = DMatrix::from_row_slice(3, 2, &[0.01, 0.02, 0.02, 0.01, -0.01, -0.02]);
         let shrunk = compute_shrinkage_cov_lw_from_matrix(returns).unwrap();
@@ -421,7 +462,9 @@ mod unit_tests {
         let returns = DMatrix::from_row_slice(
             5,
             2,
-            &[0.01, 0.02, 0.03, 0.06, -0.02, -0.04, 0.04, 0.05, -0.01, -0.04],
+            &[
+                0.01, 0.02, 0.03, 0.06, -0.02, -0.04, 0.04, 0.05, -0.01, -0.04,
+            ],
         );
         let shrunk = compute_shrinkage_cov_lw_from_matrix(returns).unwrap();
 
@@ -508,11 +551,8 @@ mod unit_tests {
     #[test]
     fn test_shrinkage_cov_lw_identity_target() {
         // Sample covariance is already an exact scaled identity: S = (0.0004 / 3) * I
-        let returns = DMatrix::from_row_slice(
-            4,
-            2,
-            &[0.01, 0.01, 0.01, -0.01, -0.01, 0.01, -0.01, -0.01],
-        );
+        let returns =
+            DMatrix::from_row_slice(4, 2, &[0.01, 0.01, 0.01, -0.01, -0.01, 0.01, -0.01, -0.01]);
         let shrunk = compute_shrinkage_cov_lw_from_matrix(returns).unwrap();
         let expected_var = 0.0004 / 3.0;
 
