@@ -1,6 +1,74 @@
 use pgrx::prelude::*;
 use statrs::distribution::{Continuous, ContinuousCDF, Normal, StudentsT};
 
+/// Return loss VaR and ES using the same Cornish-Fisher quantile curve.
+fn cornish_fisher(returns: &[f64], confidence: f64) -> Result<(f64, f64), &'static str> {
+    if !(confidence > 0.0 && confidence < 1.0) {
+        return Err("Confidence must be strictly between 0.0 and 1.0 (e.g., 0.95)");
+    }
+    if returns.len() < 4 {
+        return Err("Cornish-Fisher requires at least four returns");
+    }
+    if returns.iter().any(|r| !r.is_finite()) {
+        return Err("Returns array cannot contain NaN or infinite values");
+    }
+    let n = returns.len() as f64;
+    let mean = returns.iter().sum::<f64>() / n;
+    let ss = returns.iter().map(|x| (x - mean).powi(2)).sum::<f64>();
+    let scale = (ss / n).sqrt();
+    if scale <= 0.0 || !scale.is_finite() {
+        return Err("Standard deviation must be strictly positive and finite");
+    }
+    let stddev = (ss / (n - 1.0)).sqrt();
+    let mut third = 0.0;
+    let mut fourth = 0.0;
+    for x in returns {
+        let u = (x - mean) / scale;
+        third += u.powi(3);
+        fourth += u.powi(4);
+    }
+    // Roundoff near the Gaussian limit can otherwise turn a zero
+    // cubic coefficient slightly negative and fail the derivative test.
+    let clean = |x: f64| {
+        if x.abs() < 32.0 * f64::EPSILON {
+            0.0
+        } else {
+            x
+        }
+    };
+    let skew = clean(third / n);
+    let excess = clean(fourth / n - 3.0);
+    // q(z) = a z³ + b (z² - 1) + c z. Its derivative must stay
+    // nonnegative on the whole real line for q to define a quantile.
+    let a = excess / 24.0 - skew * skew / 18.0;
+    let b = skew / 6.0;
+    let c = 1.0 - excess / 8.0 + 5.0 * skew * skew / 36.0;
+    if a < 0.0 || c < 0.0 || b * b > 3.0 * a * c {
+        return Err("Non-monotonic Cornish-Fisher quantile for this skewness and excess kurtosis");
+    }
+    let normal =
+        Normal::new(0.0, 1.0).map_err(|_| "Failed to initialize standard Normal distribution")?;
+    let z = -normal.inverse_cdf(confidence);
+    let q = a * z.powi(3) + b * (z * z - 1.0) + c * z;
+    // Integrating q(u) φ(u) up to z gives -φ(z)[a(z²+2) + bz + c].
+    let tail = normal.pdf(z) / (1.0 - confidence) * (a * (z * z + 2.0) + b * z + c);
+    Ok((-mean - stddev * q, -mean + stddev * tail))
+}
+
+#[pg_extern]
+pub fn pgquant_var_cf(returns: Vec<f64>, confidence: f64) -> f64 {
+    cornish_fisher(&returns, confidence)
+        .unwrap_or_else(|e| pgrx::error!("{}", e))
+        .0
+}
+
+#[pg_extern]
+pub fn pgquant_es_cf(returns: Vec<f64>, confidence: f64) -> f64 {
+    cornish_fisher(&returns, confidence)
+        .unwrap_or_else(|e| pgrx::error!("{}", e))
+        .1
+}
+
 /// Standalone mathematical computation for historical VaR.
 pub fn compute_var_historical(mut returns: Vec<f64>, confidence: f64) -> Result<f64, &'static str> {
     if confidence.is_nan() || confidence <= 0.0 || confidence >= 1.0 {
@@ -200,6 +268,36 @@ mod unit_tests {
     use super::*;
 
     #[test]
+    fn cf_gaussian_limit() {
+        // m4/m2²=3 and m3=0.
+        let x = [-1., 1., 0., 0., 0., 0.];
+        let sigma = (2.0_f64 / 5.0).sqrt();
+        let (var, es) = cornish_fisher(&x, 0.95).unwrap();
+        assert!((var - compute_var_gaussian(0., sigma, 0.95).unwrap()).abs() < 1e-10);
+        assert!((es - compute_es_gaussian(0., sigma, 0.95).unwrap()).abs() < 1e-10);
+    }
+
+    #[test]
+    fn cf_skewed_median_and_tail() {
+        // Sum of squares 42, third moment -7.5, excess 1. At z=0
+        // VaR = sigma*S/6, ES = sigma*sqrt(2/pi)*(1-K/24+S²/36).
+        let (var, es) = cornish_fisher(&[-5., 4., 1., 0., 0., 0., 0., 0.], 0.5).unwrap();
+        assert!((var + 0.25453451610707084).abs() < 1e-12);
+        assert!((es - 1.8940799566537931).abs() < 1e-12);
+    }
+
+    #[test]
+    fn cf_rejects_invalid_inputs() {
+        assert!(cornish_fisher(&[1.; 4], 0.95).is_err());
+        assert!(cornish_fisher(&[0., 1., 2., f64::NAN], 0.95).is_err());
+        assert!(cornish_fisher(&[0.; 3], 0.95).is_err());
+        assert!(cornish_fisher(&[-1., 1., 0., 0., 0., 0.], 1.).is_err());
+        assert!(cornish_fisher(&[-1., 1., -1., 1.], 0.95)
+            .unwrap_err()
+            .contains("Non-monotonic"));
+    }
+
+    #[test]
     fn test_historical_var_es() {
         let mut returns = vec![0.01; 95];
         returns.extend_from_slice(&[-0.01, -0.02, -0.03, -0.04, -0.05]);
@@ -262,6 +360,12 @@ mod unit_tests {
 #[pg_schema]
 mod tests {
     use super::*;
+
+    #[pg_test]
+    fn test_pg_cf() {
+        let x = vec![-5., 4., 1., 0., 0., 0., 0., 0.];
+        assert!(pgquant_es_cf(x.clone(), 0.95) > pgquant_var_cf(x, 0.95));
+    }
 
     #[pg_test]
     fn test_pg_var_es() {

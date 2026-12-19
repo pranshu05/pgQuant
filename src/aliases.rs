@@ -135,6 +135,18 @@ pub fn pgq_es_historical(returns: Vec<f64>, confidence: f64) -> f64 {
     crate::risk::var_es::pgquant_es_historical(returns, confidence)
 }
 
+/// `pgq_` alias for [`crate::risk::var_es::pgquant_var_cf`].
+#[pg_extern]
+pub fn pgq_var_cf(returns: Vec<f64>, confidence: f64) -> f64 {
+    crate::risk::var_es::pgquant_var_cf(returns, confidence)
+}
+
+/// `pgq_` alias for [`crate::risk::var_es::pgquant_es_cf`].
+#[pg_extern]
+pub fn pgq_es_cf(returns: Vec<f64>, confidence: f64) -> f64 {
+    crate::risk::var_es::pgquant_es_cf(returns, confidence)
+}
+
 /// `pgq_` alias for [`crate::risk::var_es::pgquant_var_gaussian`].
 #[pg_extern]
 pub fn pgq_var_gaussian(mean: f64, stddev: f64, confidence: f64) -> f64 {
