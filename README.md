@@ -35,6 +35,7 @@ The inspiration for starting this project was the course I have taken currently,
 - **[Covariance (docs/covariance.md)](docs/covariance.md):**
   - Sample Covariance Matrix (flattened output)
   - Shrinkage Covariance Matrix (Ledoit-Wolf style)
+  - Constant-correlation shrinkage (Ledoit-Wolf, 2004)
   - Exponentially weighted (EWMA) covariance matrix (RiskMetrics-style)
 - **[Factor Construction (docs/factors.md)](docs/factors.md):**
   - Portfolio sort infrastructure (cross-sectional bucketing)
