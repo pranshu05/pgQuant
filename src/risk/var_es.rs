@@ -1,34 +1,19 @@
 use pgrx::prelude::*;
 use statrs::distribution::{Continuous, ContinuousCDF, Normal, StudentsT};
 
-/// Standalone mathematical computation for historical VaR.
-pub fn compute_var_historical(mut returns: Vec<f64>, confidence: f64) -> Result<f64, &'static str> {
-    if confidence.is_nan() || confidence <= 0.0 || confidence >= 1.0 {
-        return Err("Confidence must be strictly between 0.0 and 1.0 (e.g., 0.95)");
-    }
-    if returns.is_empty() {
-        return Err("Returns array cannot be empty");
-    }
-    if returns.iter().any(|&r| r.is_nan() || r.is_infinite()) {
-        return Err("Returns array cannot contain NaN or infinite values");
-    }
-
-    let alpha = 1.0 - confidence;
-    let mut index = (alpha * returns.len() as f64).round() as usize;
-    if index == 0 {
-        index = 1;
-    }
-    let index = index.min(returns.len()) - 1;
-
-    let (_, &mut var_threshold, _) = returns.select_nth_unstable_by(index, |a, b| {
-        a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    Ok(-var_threshold)
-}
-
-/// Standalone mathematical computation for historical Expected Shortfall.
-pub fn compute_es_historical(mut returns: Vec<f64>, confidence: f64) -> Result<f64, &'static str> {
+/// Standalone mathematical computation for the historical VaR and ES of a
+/// return series in a single pass.
+///
+/// One quickselect finds the k-th smallest return (the VaR threshold) and
+/// partitions everything below it to the left, so the ES — the average of
+/// the `k` smallest returns — needs only the left-hand sum plus the
+/// threshold itself. `compute_var_historical` and `compute_es_historical`
+/// are thin wrappers over this so both the scalar functions and the rolling
+/// windows share exactly one implementation and one convention.
+pub fn compute_var_es_historical(
+    mut returns: Vec<f64>,
+    confidence: f64,
+) -> Result<(f64, f64), &'static str> {
     if confidence.is_nan() || confidence <= 0.0 || confidence >= 1.0 {
         return Err("Confidence must be strictly between 0.0 and 1.0 (e.g., 0.95)");
     }
@@ -50,16 +35,24 @@ pub fn compute_es_historical(mut returns: Vec<f64>, confidence: f64) -> Result<f
         a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
     });
 
-    let tail_len = index + 1;
-    if tail_len == 0 {
-        return Ok(0.0);
-    }
+    let var = -var_threshold;
+    let es = {
+        let tail_len = index + 1;
+        let left_sum: f64 = left.iter().sum();
+        -(left_sum + var_threshold) / (tail_len as f64)
+    };
 
-    let left_sum: f64 = left.iter().sum();
-    let total_sum = left_sum + var_threshold;
-    let avg = total_sum / (tail_len as f64);
+    Ok((var, es))
+}
 
-    Ok(-avg)
+/// Standalone mathematical computation for historical VaR.
+pub fn compute_var_historical(returns: Vec<f64>, confidence: f64) -> Result<f64, &'static str> {
+    compute_var_es_historical(returns, confidence).map(|(var, _)| var)
+}
+
+/// Standalone mathematical computation for historical Expected Shortfall.
+pub fn compute_es_historical(returns: Vec<f64>, confidence: f64) -> Result<f64, &'static str> {
+    compute_var_es_historical(returns, confidence).map(|(_, es)| es)
 }
 
 /// Standalone mathematical computation for Gaussian VaR.
@@ -198,6 +191,44 @@ pub fn pgquant_es_t(mean: f64, stddev: f64, dof: f64, confidence: f64) -> f64 {
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    #[test]
+    fn test_combined_var_es_matches_sorted_reference() {
+        // The single-pass quickselect must agree with a fully sorted
+        // reference computation across window sizes and confidences.
+        let windows = [
+            vec![0.01, -0.02, 0.03, -0.04, 0.005, -0.001],
+            vec![0.02; 100],
+            vec![0.02, -0.01, 0.03, 0.0],
+        ];
+        for returns in windows {
+            for confidence in [0.90, 0.95, 0.99] {
+                let (var, es) = compute_var_es_historical(returns.clone(), confidence).unwrap();
+
+                let mut sorted = returns.clone();
+                sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                let alpha = 1.0 - confidence;
+                let mut index = (alpha * sorted.len() as f64).round() as usize;
+                if index == 0 {
+                    index = 1;
+                }
+                let index = index.min(sorted.len()) - 1;
+
+                let expected_var = -sorted[index];
+                let expected_es = -(sorted[..=index].iter().sum::<f64>() / ((index + 1) as f64));
+
+                assert_eq!(var, expected_var);
+                // The quickselect partition sums in a different order than
+                // the sorted slice, so allow float dust on the ES average.
+                assert!(
+                    (es - expected_es).abs() < 1e-12,
+                    "es = {}, expected = {}",
+                    es,
+                    expected_es
+                );
+            }
+        }
+    }
 
     #[test]
     fn test_historical_var_es() {
