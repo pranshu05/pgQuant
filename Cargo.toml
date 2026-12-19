@@ -33,7 +33,6 @@ clarabel = "0.5"
 
 
 [dev-dependencies]
-criterion = "0.5"
 pgrx-tests = "=0.12.9"
 
 [profile.dev]
