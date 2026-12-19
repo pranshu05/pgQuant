@@ -14,6 +14,7 @@ Computes the historical Value at Risk at the given confidence level.
   - `returns`: Nonempty array of finite historical daily returns.
   - `confidence`: Confidence level (e.g., 0.95).
 - **Returns:** `DOUBLE PRECISION` — the negated lower-tail return threshold.
+- **Quantile convention:** with `alpha = 1 - confidence`, the threshold is the `k`-th smallest return, where `k = max(1, round(alpha·n))` (nearest rank, clamped to at least one observation). `pgquant_rolling_var_es` applies the same convention inside each window, and `pgquant_es_historical` averages the `k` smallest returns (the VaR threshold included). This differs from SQL `percentile_disc`/`percentile_cont`, which interpolate or floor differently.
 - **Example:**
   ```sql
   SELECT pgquant_var_historical(
