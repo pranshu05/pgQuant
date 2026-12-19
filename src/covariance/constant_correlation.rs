@@ -34,6 +34,7 @@ fn shrink_cc(mut x: DMatrix<f64>) -> Result<DMatrix<f64>, &'static str> {
     let mut noise = 0.0;
     let mut distance = 0.0;
     for i in 0..n {
+        #[cfg(not(test))]
         pgrx::check_for_interrupts!();
         for j in 0..i {
             distance += (s[(i, j)] - r * sd[i] * sd[j]).powi(2);
