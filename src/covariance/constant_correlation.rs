@@ -4,6 +4,8 @@ use pgrx::prelude::*;
 
 /// Ledoit & Wolf (2004), Appendix B. Estimate intensity with divisor T,
 /// then return the same T-1 covariance scale as pgquant_sample_cov.
+/// Unlike the scaled-identity estimator, this follows Appendix B on the T
+/// scale. The two normalization conventions agree asymptotically.
 fn shrink_cc(mut x: DMatrix<f64>) -> Result<DMatrix<f64>, &'static str> {
     let (rows, n) = x.shape();
     if rows < 3 || n < 2 {
@@ -32,6 +34,7 @@ fn shrink_cc(mut x: DMatrix<f64>) -> Result<DMatrix<f64>, &'static str> {
     let mut noise = 0.0;
     let mut distance = 0.0;
     for i in 0..n {
+        pgrx::check_for_interrupts!();
         for j in 0..i {
             distance += (s[(i, j)] - r * sd[i] * sd[j]).powi(2);
             for k in 0..rows {
