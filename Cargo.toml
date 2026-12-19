@@ -1,6 +1,6 @@
 [package]
 name = "pgquant"
-version = "0.7.18"
+version = "0.7.19"
 edition = "2021"
 license = "MIT"
 description = "pgQuant - the quant toolkit Postgres never had"
