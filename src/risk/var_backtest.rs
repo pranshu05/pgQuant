@@ -359,7 +359,7 @@ mod tests {
                  SELECT b.*
                  FROM data, LATERAL pgquant_var_backtest(rets, forecasts, 0.95) b",
                 None,
-                None,
+                &[],
             )?;
 
             let mut rows = Vec::new();
@@ -414,7 +414,7 @@ mod tests {
                      ARRAY[0.02, 0.02, 0.02]::DOUBLE PRECISION[],
                      0.95)",
                 None,
-                None,
+                &[],
             )?;
 
             let mut rows = Vec::new();

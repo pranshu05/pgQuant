@@ -214,7 +214,7 @@ mod tests {
         let query = "SELECT * FROM pgquant_rolling_vol('SELECT symbol, date, return_val FROM test_rolling_returns', 3);";
 
         let results = Spi::connect(|client| {
-            let table = client.select(query, None, None).unwrap();
+            let table = client.select(query, None, &[]).unwrap();
             let mut vec = Vec::new();
             for row in table {
                 let sym: String = row.get(1).unwrap().unwrap();

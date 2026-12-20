@@ -252,7 +252,7 @@ mod tests {
                 "SELECT * FROM pgquant_rolling_var_es(
                     'SELECT symbol, date, ret FROM test_rolling_rets', 40, 0.95)",
                 None,
-                None,
+                &[],
             )?;
             let mut rows = Vec::new();
             for row in table {
