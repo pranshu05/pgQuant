@@ -75,12 +75,12 @@ jobs:
             - name: Initialize pgrx
               if: env.SKIP_RELEASE == 'false' && steps.pgrx-cache.outputs.cache-hit != 'true'
               run: |
-                  cargo pgrx init --pg14 download --pg15 download --pg16 download --pg17 download --pg18 /usr/lib/postgresql/18/bin/pg_config
+                  cargo pgrx init --pg15 download --pg16 download --pg17 download --pg18 /usr/lib/postgresql/18/bin/pg_config
                   rm -rf ~/.pgrx/data-*
-            - name: Build and Package for PG14, PG15, PG16, PG17, PG18
+            - name: Build and Package for PG15, PG16, PG17, PG18
               if: env.SKIP_RELEASE == 'false'
               run: |
-                  for PG_VER in 14 15 16 17 18; do
+                  for PG_VER in 15 16 17 18; do
                     PG_CONFIG_PATH=$(grep "pg${PG_VER} =" ~/.pgrx/config.toml | cut -d '"' -f 2)
                     cargo pgrx package --pg-config "$PG_CONFIG_PATH"
                     

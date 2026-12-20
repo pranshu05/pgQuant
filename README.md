@@ -5,7 +5,7 @@
 
   [![Release](https://img.shields.io/github/v/release/pranshu05/pgQuant?style=flat-square)](https://github.com/pranshu05/pgQuant/releases)
   [![Build Status](https://img.shields.io/github/actions/workflow/status/pranshu05/pgQuant/release.yml?branch=main&style=flat-square)](https://github.com/pranshu05/pgQuant/actions)
-  [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-14%20%7C%2015%20%7C%2016%20%7C%2017%20%7C%2018-336791?style=flat-square&logo=postgresql)](https://postgresql.org)
+  [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15%20%7C%2016%20%7C%2017%20%7C%2018-336791?style=flat-square&logo=postgresql)](https://postgresql.org)
   [![Rust](https://img.shields.io/badge/Rust-stable-black?style=flat-square&logo=rust)](https://rust-lang.org)
   [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](https://opensource.org/licenses/MIT)
   [![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/Nnq4js8MYW)
@@ -63,7 +63,7 @@ Then enable the extension in the database you want to use it from:
 CREATE EXTENSION pgquant;
 ```
 
-The script supports PostgreSQL 14 through 18 on Linux. Pre-compiled binaries are not published for other operating systems or architectures, so use the source build below there.
+The script supports PostgreSQL 15 through 18 on Linux. Pre-compiled binaries are not published for other operating systems or architectures, so use the source build below there.
 
 ### From a release zip
 

@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-`pgQuant` is an actively maintained PostgreSQL extension. We provide security updates primarily for the latest stable release of the extension across all supported PostgreSQL versions (14, 15, 16, 17).
+`pgQuant` is an actively maintained PostgreSQL extension. We provide security updates primarily for the latest stable release of the extension across all supported PostgreSQL versions (15, 16, 17, 18).
 
 | pgQuant Version | Supported          | Notes                                      |
 | --------------- | ------------------ | ------------------------------------------ |
