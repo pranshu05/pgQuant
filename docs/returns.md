@@ -48,3 +48,31 @@ Annualizes an average daily simple return over the specified number of trading d
 ### `pgquant_annualize_log(avg_daily_return DOUBLE PRECISION, trading_days INTEGER)`
 Annualizes an average daily logarithmic return.
 - **Returns:** `DOUBLE PRECISION`
+
+## Input Validation and Error Handling
+
+### Series Returns
+
+The `pgquant_log_returns` and `pgquant_simple_returns` functions validate both current and previous prices.
+
+- Prices must be strictly positive.
+- NaN and infinite prices are rejected.
+- Invalid prices raise a descriptive PostgreSQL error containing the function name, symbol, and date.
+- An invalid price causes the entire query to fail rather than returning partial results.
+
+### Annualized Returns
+
+The annualization functions validate their inputs:
+
+- `trading_days` must be positive.
+- Daily returns must be finite.
+- Simple daily returns must be greater than `-1.0`.
+- Non-finite annualized results caused by overflow are rejected.
+
+### Cumulative Returns
+
+The cumulative return functions:
+
+- Reject NaN and infinite input values.
+- Reject non-finite cumulative results caused by overflow.
+- Return `0.0` for empty input arrays, preserving the existing behavior.
