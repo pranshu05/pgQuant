@@ -501,7 +501,7 @@ mod tests {
             let mut table = client.select(
                 "SELECT * FROM pgquant_bs_greeks(42.0, 40.0, 0.5, 0.10, 0.20, 'call', 0.03)",
                 None,
-                None,
+                &[],
             )?;
             let row = table.next().expect("one row expected");
             let delta: Option<f64> = row.get(1)?;
@@ -582,7 +582,7 @@ mod tests {
             let mut table = client.select(
                 "SELECT * FROM pgquant_bs_greeks(42.0, 40.0, 0.5, 0.10, 0.20, ' CALL ')",
                 None,
-                None,
+                &[],
             )?;
             let row = table.next().expect("one row expected");
             let delta: Option<f64> = row.get(1)?;

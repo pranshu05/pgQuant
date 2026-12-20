@@ -41,7 +41,7 @@ pub fn fetch_timeseries(
 ) -> Result<Vec<(String, pgrx::datum::Date, f64)>, pgrx::spi::Error> {
     Spi::connect(|client| {
         let mut results = Vec::new();
-        let table = client.select(query, None, None)?;
+        let table = client.select(query, None, &[])?;
         let value_is_numeric = is_numeric_column(&table, 3)?;
         for row in table {
             // pgrx SPI tuples are 1-indexed. We expect:
@@ -75,7 +75,7 @@ pub type FactorPanelRow = (String, pgrx::datum::Date, f64, i32, i32, f64);
 pub fn fetch_factor_panel(query: &str) -> Result<Vec<FactorPanelRow>, pgrx::spi::Error> {
     Spi::connect(|client| {
         let mut results = Vec::new();
-        let table = client.select(query, None, None)?;
+        let table = client.select(query, None, &[])?;
         let ret_is_numeric = is_numeric_column(&table, 3)?;
         let weight_is_numeric = is_numeric_column(&table, 6)?;
         for row in table {

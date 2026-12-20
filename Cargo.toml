@@ -14,15 +14,16 @@ name = "pgrx_embed_pgquant"
 path = "./src/bin/pgrx_embed.rs"
 
 [features]
-default = ["pg14"]
+default = ["pg18"]
 pg14 = ["pgrx/pg14", "pgrx-tests/pg14"]
 pg15 = ["pgrx/pg15", "pgrx-tests/pg15"]
 pg16 = ["pgrx/pg16", "pgrx-tests/pg16"]
 pg17 = ["pgrx/pg17", "pgrx-tests/pg17"]
+pg18 = ["pgrx/pg18", "pgrx-tests/pg18"]
 pg_test = []
 
 [dependencies]
-pgrx = "=0.12.9"
+pgrx = "=0.16.0"
 
 # Pinned for later phases — do not add until needed:
 nalgebra = "=0.33.2"     # Phase 4+: matrix ops for covariance/optimization
@@ -33,7 +34,7 @@ clarabel = "0.5"
 
 
 [dev-dependencies]
-pgrx-tests = "=0.12.9"
+pgrx-tests = "=0.16.0"
 
 [profile.dev]
 panic = "unwind"

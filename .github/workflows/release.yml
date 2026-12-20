@@ -53,7 +53,7 @@ jobs:
                   path: |
                       ~/.cargo/bin/cargo-pgrx
                       ~/.pgrx
-                  key: ${{ runner.os }}-22.04-pgrx-0.12.9
+                  key: ${{ runner.os }}-22.04-pgrx-0.16.0
 
             - name: Install system dependencies
               if: env.SKIP_RELEASE == 'false'
@@ -61,18 +61,17 @@ jobs:
 
             - name: Install cargo-pgrx
               if: env.SKIP_RELEASE == 'false' && steps.pgrx-cache.outputs.cache-hit != 'true'
-              run: cargo install cargo-pgrx --version "=0.12.9" --locked --force
+              run: cargo install cargo-pgrx --version "=0.16.0" --locked --force
 
             - name: Initialize pgrx
               if: env.SKIP_RELEASE == 'false' && steps.pgrx-cache.outputs.cache-hit != 'true'
               run: |
-                  cargo pgrx init --pg14 download --pg15 download --pg16 download --pg17 download
+                  cargo pgrx init --pg14 download --pg15 download --pg16 download --pg17 download --pg18 download
                   rm -rf ~/.pgrx/data-*
-
-            - name: Build and Package for PG14, PG15, PG16, PG17
+            - name: Build and Package for PG14, PG15, PG16, PG17, PG18
               if: env.SKIP_RELEASE == 'false'
               run: |
-                  for PG_VER in 14 15 16 17; do
+                  for PG_VER in 14 15 16 17 18; do
                     PG_CONFIG_PATH=$(grep "pg${PG_VER} =" ~/.pgrx/config.toml | cut -d '"' -f 2)
                     cargo pgrx package --pg-config "$PG_CONFIG_PATH"
                     

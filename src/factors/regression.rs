@@ -442,7 +442,6 @@ mod tests {
                 ('2026-01-10', 1, -0.006), ('2026-01-10', 2,  0.002), ('2026-01-10', 3, -0.012);",
         )
         .unwrap();
-
         let reg_rows = Spi::connect(|client| {
             let table = client.select(
                 "SELECT * FROM pgquant_factor_regression(
@@ -452,7 +451,7 @@ mod tests {
                     3
                  )",
                 None,
-                None,
+                &[],
             )?;
             let mut rows = Vec::new();
             for row in table {
@@ -485,7 +484,7 @@ mod tests {
                     3
                  )",
                 None,
-                None,
+                &[],
             )?;
             let mut rows = Vec::new();
             for row in table {
@@ -559,7 +558,7 @@ mod tests {
                  FROM asset_vec, factor_vec,
                  LATERAL pgquant_factor_regression(asset_vec.asset_rets, factor_vec.factor_rets, 2) r",
                 None,
-                None,
+                &[],
             )?;
             let mut out = Vec::new();
             for row in table {

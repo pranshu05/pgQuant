@@ -17,8 +17,8 @@ fi
 PG_VERSION=$(pg_config --version | awk '{print $2}' | cut -d. -f1)
 echo "Detected PostgreSQL version: $PG_VERSION"
 
-if [[ ! "$PG_VERSION" =~ ^(14|15|16|17)$ ]]; then
-    echo "Error: pgQuant only supports PostgreSQL 14, 15, 16, and 17. Detected: $PG_VERSION"
+if [[ ! "$PG_VERSION" =~ ^(14|15|16|17|18)$ ]]; then
+    echo "Error: pgQuant only supports PostgreSQL 14, 15, 16, 17, and 18. Detected: $PG_VERSION"
     exit 1
 fi
 
