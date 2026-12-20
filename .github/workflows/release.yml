@@ -53,11 +53,20 @@ jobs:
                   path: |
                       ~/.cargo/bin/cargo-pgrx
                       ~/.pgrx
-                  key: ${{ runner.os }}-22.04-pgrx-0.16.0
+                  key: ${{ runner.os }}-22.04-pgrx-0.16.0-v2
 
             - name: Install system dependencies
               if: env.SKIP_RELEASE == 'false'
               run: sudo apt-get update && sudo apt-get install -y libreadline-dev zlib1g-dev flex bison libssl-dev libclang-dev pkg-config build-essential
+            - name: Install PostgreSQL 18
+              if: env.SKIP_RELEASE == 'false'
+              run: |
+                  sudo apt-get install -y curl ca-certificates
+                  sudo install -d /usr/share/postgresql-common/pgdg
+                  sudo curl --fail -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+                  echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt jammy-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+                  sudo apt-get update
+                  sudo apt-get install -y postgresql-18 postgresql-server-dev-18
 
             - name: Install cargo-pgrx
               if: env.SKIP_RELEASE == 'false' && steps.pgrx-cache.outputs.cache-hit != 'true'
@@ -66,7 +75,7 @@ jobs:
             - name: Initialize pgrx
               if: env.SKIP_RELEASE == 'false' && steps.pgrx-cache.outputs.cache-hit != 'true'
               run: |
-                  cargo pgrx init --pg14 download --pg15 download --pg16 download --pg17 download --pg18 download
+                  cargo pgrx init --pg14 download --pg15 download --pg16 download --pg17 download --pg18 /usr/lib/postgresql/18/bin/pg_config
                   rm -rf ~/.pgrx/data-*
             - name: Build and Package for PG14, PG15, PG16, PG17, PG18
               if: env.SKIP_RELEASE == 'false'

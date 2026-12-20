@@ -10,15 +10,20 @@ jobs:
     test:
         runs-on: ubuntu-22.04
         strategy:
+            fail-fast: false
             matrix:
                 pg-version: [14, 15, 16, 17, 18]
+
         steps:
             - uses: actions/checkout@v4
+
             - name: Install Rust
               uses: dtolnay/rust-toolchain@stable
+
             - uses: Swatinem/rust-cache@v2
               with:
                 key: pg${{ matrix.pg-version }}
+
             - name: Cache pgrx and cargo-pgrx
               id: pgrx-cache
               uses: actions/cache@v4
@@ -26,20 +31,39 @@ jobs:
                   path: |
                       ~/.cargo/bin/cargo-pgrx
                       ~/.pgrx
-                  key: ${{ runner.os }}-22.04-pgrx-0.16.0-${{ matrix.pg-version }}
+                  key: ${{ runner.os }}-22.04-pgrx-0.16.0-${{ matrix.pg-version }}-v2
+
             - name: Install pgrx dependencies
               run: |
                   sudo apt-get update
                   sudo apt-get install -y libclang-dev build-essential libreadline-dev zlib1g-dev flex bison libssl-dev pkg-config
+
+            - name: Install PostgreSQL 18
+              if: matrix.pg-version == 18
+              run: |
+                  sudo apt-get install -y curl ca-certificates
+                  sudo install -d /usr/share/postgresql-common/pgdg
+                  sudo curl --fail -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+                  echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt jammy-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+                  sudo apt-get update
+                  sudo apt-get install -y postgresql-18 postgresql-server-dev-18
+
             - name: Install cargo-pgrx
               if: steps.pgrx-cache.outputs.cache-hit != 'true'
               run: cargo install cargo-pgrx --version "=0.16.0" --locked --force
-            - name: Initialize pgrx
-              if: steps.pgrx-cache.outputs.cache-hit != 'true'
+
+            - name: Initialize pgrx for PostgreSQL 14-17
+              if: matrix.pg-version != 18 && steps.pgrx-cache.outputs.cache-hit != 'true'
               run: cargo pgrx init --pg${{ matrix.pg-version }} download
+
+            - name: Initialize pgrx for PostgreSQL 18
+              if: matrix.pg-version == 18
+              run: cargo pgrx init --pg18 /usr/lib/postgresql/18/bin/pg_config
+
             - name: Clean test cluster and stale pid files
               run: |
                   rm -rf target/test-pgdata ~/.pgrx/data-* /tmp/pgrx-test-data
+
             - name: Test
               env:
                   CARGO_PGRX_TEST_PGDATA: /tmp/pgrx-test-data
