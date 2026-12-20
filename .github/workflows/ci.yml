@@ -60,6 +60,12 @@ jobs:
               if: matrix.pg-version == 18
               run: cargo pgrx init --pg18 /usr/lib/postgresql/18/bin/pg_config
 
+            - name: Allow PostgreSQL 18 extension installation
+              if: matrix.pg-version == 18
+              run: |
+                  sudo chown -R "$(id -un):$(id -gn)" /usr/share/postgresql/18/extension
+                  sudo chown -R "$(id -un):$(id -gn)" /usr/lib/postgresql/18/lib
+
             - name: Clean test cluster and stale pid files
               run: |
                   rm -rf target/test-pgdata ~/.pgrx/data-* /tmp/pgrx-test-data
