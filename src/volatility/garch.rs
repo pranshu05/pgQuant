@@ -21,7 +21,9 @@ pub fn pgquant_garch11_normal(
     if returns.len() < 10 {
         pgrx::error!("Need at least 10 observations for GARCH(1,1) estimation");
     }
-
+    if returns.iter().any(|r| !r.is_finite()) {
+        pgrx::error!("pgquant_garch11_normal: Returns must contain only finite values.");
+    }
     let mut mean = 0.0;
     let mut m2 = 0.0;
     for (i, &r) in returns.iter().enumerate() {
@@ -99,7 +101,9 @@ pub fn pgquant_garch11_t(
     if returns.len() < 10 {
         pgrx::error!("Need at least 10 observations for GARCH(1,1) estimation");
     }
-
+    if returns.iter().any(|r| !r.is_finite()) {
+        pgrx::error!("pgquant_garch11_t: Returns must contain only finite values.");
+    }
     let mut mean = 0.0;
     let mut m2 = 0.0;
     for (i, &r) in returns.iter().enumerate() {
@@ -176,7 +180,39 @@ pub fn pgquant_garch11_t(
 #[pg_schema]
 mod tests {
     use super::*;
+    #[pg_test(error = "pgquant_garch11_normal: Returns must contain only finite values.")]
+    fn test_garch11_normal_nan_return() {
+        pgquant_garch11_normal(vec![
+            0.01,
+            -0.02,
+            0.015,
+            -0.005,
+            0.02,
+            -0.01,
+            0.03,
+            -0.02,
+            0.01,
+            f64::NAN,
+        ])
+        .unwrap();
+    }
 
+    #[pg_test(error = "pgquant_garch11_t: Returns must contain only finite values.")]
+    fn test_garch11_t_infinite_return() {
+        pgquant_garch11_t(vec![
+            0.01,
+            -0.02,
+            0.015,
+            -0.005,
+            0.02,
+            -0.01,
+            0.03,
+            -0.02,
+            0.01,
+            f64::INFINITY,
+        ])
+        .unwrap();
+    }
     #[pg_test]
     fn test_pgquant_garch11_normal() {
         // Generate synthetic GARCH(1,1) returns
