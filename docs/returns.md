@@ -74,5 +74,6 @@ The annualization functions validate their inputs:
 The cumulative return functions:
 
 - Reject NaN and infinite input values.
+- Reject simple returns below `-1.0`, while accepting `-1.0` (total loss). This lower bound does not apply to log returns.
 - Reject non-finite cumulative results caused by overflow.
 - Return `0.0` for empty input arrays, preserving the existing behavior.

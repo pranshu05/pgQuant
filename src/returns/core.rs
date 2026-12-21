@@ -89,10 +89,15 @@ pub fn compute_annualize_log(daily_return: f64, trading_days: i32) -> Result<f64
 
 /// Computes the cumulative simple return from an array of simple returns.
 ///
+/// Each return must be finite and greater than or equal to -1.0.
 /// Returns `0.0` when the input array is empty.
 pub fn compute_cumulative_simple_return(returns: &[f64]) -> Result<f64, &'static str> {
     if returns.iter().any(|&r| !r.is_finite()) {
         return Err("Returns must be finite");
+    }
+
+    if returns.iter().any(|&r| r < -1.0) {
+        return Err("Simple returns must be at least -1");
     }
 
     let result = returns.iter().fold(1.0, |acc, &r| acc * (1.0 + r)) - 1.0;
@@ -259,6 +264,7 @@ pub fn pgquant_annualize_log(daily_return: f64, trading_days: i32) -> f64 {
 }
 
 /// Computes the cumulative simple return from an array of simple returns.
+/// Each return must be finite and greater than or equal to -1.0.
 #[pg_extern]
 pub fn pgquant_cumulative_simple_return(returns: Vec<f64>) -> f64 {
     compute_cumulative_simple_return(&returns)
@@ -330,6 +336,31 @@ mod unit_tests {
         let returns = [0.01, -0.02, 0.03];
         let ret = compute_cumulative_simple_return(&returns).unwrap();
         assert!((ret - 0.019494).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_cumulative_simple_rejects_below_minus_one() {
+        let result = compute_cumulative_simple_return(&[-1.01]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_cumulative_simple_rejects_invalid_sequences() {
+        for returns in [[-2.0, -2.0], [0.1, -2.0], [-1.0, -2.0]] {
+            assert!(compute_cumulative_simple_return(&returns).is_err());
+        }
+    }
+
+    #[test]
+    fn test_cumulative_simple_loss_boundary() {
+        assert_eq!(compute_cumulative_simple_return(&[-1.0]), Ok(-1.0));
+        let result = compute_cumulative_simple_return(&[-0.999]).unwrap();
+        assert!((result + 0.999).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_cumulative_log_below_minus_one() {
+        assert_eq!(compute_cumulative_log_return(&[-2.0, -2.0]), Ok(-4.0));
     }
 
     #[test]
@@ -776,6 +807,20 @@ mod tests {
     fn test_cumulative_log_empty_input() {
         let result = compute_cumulative_log_return(&[]);
         assert_eq!(result.unwrap(), 0.0);
+    }
+
+    #[pg_test]
+    #[should_panic(
+        expected = "pgquant_cumulative_simple_return: Simple returns must be at least -1"
+    )]
+    fn test_pgquant_cumulative_simple_below_minus_one() {
+        pgquant_cumulative_simple_return(vec![-1.01]);
+    }
+
+    #[pg_test]
+    fn test_pgquant_cumulative_simple_total_loss() {
+        let result = pgquant_cumulative_simple_return(vec![-1.0, 0.2]);
+        assert_eq!(result, -1.0);
     }
 
     #[pg_test]
