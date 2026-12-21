@@ -53,6 +53,9 @@ pub fn pgquant_ewma_lambda_mle(returns: Vec<f64>) -> f64 {
     if returns.len() < 3 {
         pgrx::error!("Need at least 3 observations for lambda estimation");
     }
+    if returns.iter().any(|r| !r.is_finite()) {
+        pgrx::error!("pgquant_ewma_lambda_mle: Returns must contain only finite values.");
+    }
 
     // Initialize variance as sample variance of all returns using Welford's algorithm
     let mut mean = 0.0;
@@ -88,6 +91,10 @@ pub fn pgquant_ewma_lambda_mle(returns: Vec<f64>) -> f64 {
 #[pg_schema]
 mod tests {
     use super::*;
+    #[pg_test(error = "pgquant_ewma_lambda_mle: Returns must contain only finite values.")]
+    fn test_ewma_lambda_mle_nan_return() {
+        pgquant_ewma_lambda_mle(vec![0.01, f64::NAN, 0.03]);
+    }
     #[pg_test(error = "Lambda must be between 0 and 1 (exclusive).")]
     fn test_ewma_vol_nan_lambda() {
         pgquant_ewma_vol(vec![0.01, 0.02, 0.03], f64::NAN);
