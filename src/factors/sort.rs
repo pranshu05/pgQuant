@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 /// The input query must return (symbol TEXT, date DATE, value DOUBLE PRECISION or NUMERIC).
 /// Returns a flattened table of (symbol, date, bucket_id).
 /// Bucket IDs are 1-indexed, where 1 is the lowest characteristic value.
+/// The number of buckets is capped at the number of assets for each date.
 #[pg_extern]
 pub fn pgquant_portfolio_sort(
     query: &str,
@@ -42,12 +43,13 @@ pub fn pgquant_portfolio_sort(
         // Sort by characteristic value ascending
         records.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
         let n = records.len() as f64;
+        let effective_buckets = (num_buckets as usize).min(records.len()) as i32;
 
         for (i, (sym, _val)) in records.into_iter().enumerate() {
-            // Linear bucket assignment: bucket 1 to num_buckets
-            let bucket = ((i as f64 * num_buckets as f64) / n).floor() as i32 + 1;
+            // Linear bucket assignment using the effective bucket count
+            let bucket = ((i as f64 * effective_buckets as f64) / n).floor() as i32 + 1;
             // Bound check just in case float math is weird
-            let final_bucket = bucket.clamp(1, num_buckets);
+            let final_bucket = bucket.clamp(1, effective_buckets);
             results.push((sym, date, final_bucket));
         }
     }
@@ -90,5 +92,76 @@ mod tests {
         assert_eq!(rows[2].2, 2);
         assert_eq!(rows[3].0, "D");
         assert_eq!(rows[3].2, 2);
+    }
+
+    #[pg_test]
+    fn test_pgquant_portfolio_sort_more_buckets_than_assets() {
+        Spi::run(
+            "CREATE TEMP TABLE char_test_sparse (symbol text, date date, val double precision);",
+        )
+        .unwrap();
+        Spi::run(
+            "INSERT INTO char_test_sparse VALUES
+            ('A', '2026-01-01', 10.0),
+            ('B', '2026-01-01', 20.0),
+            ('C', '2026-01-01', 30.0)
+        ;",
+        )
+        .unwrap();
+
+        let query = "SELECT symbol, date, val FROM char_test_sparse ORDER BY symbol";
+
+        // Three assets and five buckets -> buckets 1, 2 and 3
+        let result = pgquant_portfolio_sort(query, 5).unwrap();
+        let mut rows: Vec<_> = result.collect();
+        rows.sort_by_key(|r| r.0.clone());
+
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].0, "A");
+        assert_eq!(rows[0].2, 1);
+        assert_eq!(rows[1].0, "B");
+        assert_eq!(rows[1].2, 2);
+        assert_eq!(rows[2].0, "C");
+        assert_eq!(rows[2].2, 3);
+    }
+
+    #[pg_test]
+    fn test_pgquant_portfolio_sort_caps_buckets_per_date() {
+        let query = "
+            SELECT * FROM (VALUES
+                ('A'::text, DATE '2026-01-01', 10.0::double precision),
+                ('E', DATE '2026-01-02', 10.0),
+                ('B', DATE '2026-01-01', 20.0),
+                ('F', DATE '2026-01-02', 20.0),
+                ('C', DATE '2026-01-01', 30.0),
+                ('G', DATE '2026-01-02', 30.0),
+                ('D', DATE '2026-01-01', 40.0),
+                ('H', DATE '2026-01-02', 40.0),
+                ('I', DATE '2026-01-02', 50.0),
+                ('J', DATE '2026-01-02', 60.0)
+            ) AS stocks(symbol, date, val)";
+
+        let result = pgquant_portfolio_sort(query, 6).unwrap();
+        let mut rows: Vec<_> = result.collect();
+        rows.sort_by_key(|r| r.0.clone());
+
+        let assignments: Vec<_> = rows.iter().map(|r| (r.0.as_str(), r.2)).collect();
+
+        assert_eq!(rows.len(), 10);
+        assert_eq!(
+            assignments,
+            vec![
+                ("A", 1),
+                ("B", 2),
+                ("C", 3),
+                ("D", 4),
+                ("E", 1),
+                ("F", 2),
+                ("G", 3),
+                ("H", 4),
+                ("I", 5),
+                ("J", 6),
+            ]
+        );
     }
 }

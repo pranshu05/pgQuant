@@ -9,7 +9,7 @@ Sorts and buckets stocks cross-sectionally for each date based on a characterist
   - `query`: A SQL query returning exactly `(symbol TEXT, date DATE, characteristic_value DOUBLE PRECISION or NUMERIC)`.
   - `num_buckets`: The number of quantiles to divide the cross-section into (e.g. 2 for median split, 5 for quintiles, 10 for deciles).
 - **Returns:** A flattened table with columns `(symbol TEXT, date DATE, bucket INT)`.
-- **Note:** Bucket 1 always contains the lowest characteristic values, up to `num_buckets` for the highest values.
+- **Note:** Bucket 1 contains the lowest characteristic values. For each date, the effective number of buckets is the smaller of `num_buckets` and the number of available assets.
 - **Example:**
   ```sql
   SELECT * FROM pgquant_portfolio_sort(
