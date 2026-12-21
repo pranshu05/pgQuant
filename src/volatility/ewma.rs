@@ -10,8 +10,12 @@ pub fn pgquant_ewma_vol(returns: Vec<f64>, lambda: f64) -> Vec<f64> {
         return Vec::new();
     }
 
-    if lambda <= 0.0 || lambda >= 1.0 {
+    if !lambda.is_finite() || lambda <= 0.0 || lambda >= 1.0 {
         pgrx::error!("Lambda must be between 0 and 1 (exclusive).");
+    }
+
+    if returns.iter().any(|r| !r.is_finite()) {
+        pgrx::error!("pgquant_ewma_vol: Returns must contain only finite values.");
     }
 
     // Initialize with sample variance of the provided series
@@ -84,7 +88,35 @@ pub fn pgquant_ewma_lambda_mle(returns: Vec<f64>) -> f64 {
 #[pg_schema]
 mod tests {
     use super::*;
+    #[pg_test(error = "Lambda must be between 0 and 1 (exclusive).")]
+    fn test_ewma_vol_nan_lambda() {
+        pgquant_ewma_vol(vec![0.01, 0.02, 0.03], f64::NAN);
+    }
 
+    #[pg_test(error = "Lambda must be between 0 and 1 (exclusive).")]
+    fn test_ewma_vol_positive_infinite_lambda() {
+        pgquant_ewma_vol(vec![0.01, 0.02, 0.03], f64::INFINITY);
+    }
+
+    #[pg_test(error = "Lambda must be between 0 and 1 (exclusive).")]
+    fn test_ewma_vol_negative_infinite_lambda() {
+        pgquant_ewma_vol(vec![0.01, 0.02, 0.03], f64::NEG_INFINITY);
+    }
+
+    #[pg_test(error = "pgquant_ewma_vol: Returns must contain only finite values.")]
+    fn test_ewma_vol_nan_return() {
+        pgquant_ewma_vol(vec![0.01, f64::NAN, 0.03], 0.94);
+    }
+
+    #[pg_test(error = "pgquant_ewma_vol: Returns must contain only finite values.")]
+    fn test_ewma_vol_positive_infinite_return() {
+        pgquant_ewma_vol(vec![0.01, f64::INFINITY, 0.03], 0.94);
+    }
+
+    #[pg_test(error = "pgquant_ewma_vol: Returns must contain only finite values.")]
+    fn test_ewma_vol_negative_infinite_return() {
+        pgquant_ewma_vol(vec![0.01, f64::NEG_INFINITY, 0.03], 0.94);
+    }
     #[pg_test]
     fn test_ewma_vol() {
         let returns = vec![0.01, -0.02, 0.015];
