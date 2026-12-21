@@ -13,6 +13,9 @@ fn shrink_cc(mut x: DMatrix<f64>) -> Result<DMatrix<f64>, &'static str> {
     }
     let t = rows as f64;
     for mut col in x.column_iter_mut() {
+        // Shift first so repeated decimals center to exactly zero.
+        let origin = col[0];
+        col.add_scalar_mut(-origin);
         let mean = col.sum() / t;
         col.add_scalar_mut(-mean);
     }
@@ -120,6 +123,23 @@ mod unit_tests {
     }
 
     #[test]
+    fn constant_decimal_column_is_rejected() {
+        let x = DMatrix::from_fn(100, 2, |i, j| if j == 0 { i as f64 } else { 0.1 });
+        assert_eq!(
+            shrink_cc(x).unwrap_err(),
+            "Constant correlation requires positive finite variance for every symbol"
+        );
+    }
+
+    #[test]
+    fn small_nonzero_variance_is_preserved() {
+        let x =
+            DMatrix::from_column_slice(3, 2, &[0.001, 0.001 - 1e-12, 0.001 + 1e-12, 0., -1., 1.]);
+        let cov = shrink_cc(x).unwrap();
+        assert!((cov[(0, 0)] / 1e-24 - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
     fn two_assets_keep_sample_covariance() {
         let x = DMatrix::from_row_slice(3, 2, &[1., 4., 2., 2., 3., 0.]);
         assert_eq!(shrink_cc(x).unwrap()[(0, 1)], -2.0);
@@ -131,6 +151,18 @@ mod unit_tests {
 #[pg_schema]
 mod tests {
     use super::*;
+
+    #[pg_test(error = "Constant correlation requires positive finite variance for every symbol")]
+    fn cc_rejects_constant_decimal_returns() {
+        let _ = pgquant_shrinkage_cov_cc(
+            "SELECT s AS symbol, DATE '2026-01-01' + i AS date,
+             CASE WHEN s = 'A' THEN 0.1::float8 ELSE i::float8 END AS ret
+             FROM generate_series(1,100) AS g(i)
+             CROSS JOIN (VALUES ('A'), ('B')) AS assets(s)
+             ORDER BY date, symbol",
+        )
+        .unwrap();
+    }
 
     #[pg_test]
     fn cc_returns_all_pairs() {
