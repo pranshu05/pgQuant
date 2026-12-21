@@ -57,7 +57,15 @@ pub fn pgquant_risk_decomposition(
             cov_matrix.len()
         );
     }
+    // Reject non-finite weights
+    if weights.iter().any(|w| !w.is_finite()) {
+        pgrx::error!("Weights must contain only finite values.");
+    }
 
+    // Reject non-finite covariance matrix entries
+    if cov_matrix.iter().any(|v| !v.is_finite()) {
+        pgrx::error!("Covariance matrix must contain only finite values.");
+    }
     // Validate weights sum to ~1.0 (tolerance for floating-point)
     let w_sum: f64 = weights.iter().sum();
     if (w_sum - 1.0).abs() > 1e-6 {
@@ -119,6 +127,87 @@ pub fn pgquant_risk_decomposition(
 mod tests {
     use super::*;
 
+    #[pg_test(error = "Weights must contain only finite values.")]
+    fn test_risk_decomposition_positive_infinite_weights() {
+        let weights = vec![f64::INFINITY, 0.4];
+        let cov = vec![0.04, 0.01, 0.01, 0.09];
+
+        let _ = pgquant_risk_decomposition(weights, cov);
+    }
+
+    #[pg_test(error = "Weights must contain only finite values.")]
+    fn test_risk_decomposition_negative_infinite_weights() {
+        let weights = vec![f64::NEG_INFINITY, 0.4];
+        let cov = vec![0.04, 0.01, 0.01, 0.09];
+
+        let _ = pgquant_risk_decomposition(weights, cov);
+    }
+
+    #[pg_test(error = "Covariance matrix must contain only finite values.")]
+    fn test_risk_decomposition_positive_infinite_covariance() {
+        let weights = vec![0.6, 0.4];
+        let cov = vec![0.04, 0.01, f64::INFINITY, 0.09];
+
+        let _ = pgquant_risk_decomposition(weights, cov);
+    }
+
+    #[pg_test(error = "Covariance matrix must contain only finite values.")]
+    fn test_risk_decomposition_negative_infinite_covariance() {
+        let weights = vec![0.6, 0.4];
+        let cov = vec![0.04, 0.01, f64::NEG_INFINITY, 0.09];
+
+        let _ = pgquant_risk_decomposition(weights, cov);
+    }
+
+    #[pg_test(error = "Weights must contain only finite values.")]
+    fn test_risk_decomposition_nan_weights() {
+        let weights = vec![f64::NAN, 0.4];
+        let cov = vec![0.04, 0.01, 0.01, 0.09];
+
+        let _ = pgquant_risk_decomposition(weights, cov);
+    }
+
+    #[pg_test(error = "Covariance matrix must contain only finite values.")]
+    fn test_risk_decomposition_nan_covariance() {
+        let weights = vec![0.6, 0.4];
+        let cov = vec![0.04, 0.01, f64::NAN, 0.09];
+
+        let _ = pgquant_risk_decomposition(weights, cov);
+    }
+    #[pg_test(error = "Weights array cannot be empty.")]
+    fn test_risk_decomposition_empty_weights() {
+        let _ = pgquant_risk_decomposition(vec![], vec![]);
+    }
+
+    #[pg_test(error = "Covariance matrix length must be N^2 (4), got 3.")]
+    fn test_risk_decomposition_invalid_dimensions() {
+        let weights = vec![0.6, 0.4];
+        let cov = vec![0.04, 0.01, 0.09];
+
+        let _ = pgquant_risk_decomposition(weights, cov);
+    }
+
+    #[pg_test(error = "Weights must sum to 1.0, got 0.8000000000. Normalize before calling.")]
+    fn test_risk_decomposition_invalid_weight_sum() {
+        let weights = vec![0.4, 0.4];
+        let cov = vec![0.04, 0.01, 0.01, 0.09];
+
+        let _ = pgquant_risk_decomposition(weights, cov);
+    }
+
+    #[pg_test(
+        error = "Portfolio variance is non-positive (0.00e0). Check covariance matrix is valid PSD."
+    )]
+    fn test_risk_decomposition_zero_variance() {
+        let _ = pgquant_risk_decomposition(vec![1.0], vec![0.0]);
+    }
+
+    #[pg_test(
+        error = "Portfolio variance is non-positive (-1.00e0). Check covariance matrix is valid PSD."
+    )]
+    fn test_risk_decomposition_negative_variance() {
+        let _ = pgquant_risk_decomposition(vec![1.0], vec![-1.0]);
+    }
     #[pg_test]
     fn test_risk_decomposition_2x2_basic() {
         // Two assets: σ1=0.20, σ2=0.30, ρ=0.25
