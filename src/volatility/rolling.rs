@@ -132,6 +132,11 @@ pub fn pgquant_rolling_vol(
 
     for (sym, date, val) in timeseries {
         pgrx::check_for_interrupts!();
+
+        if !val.is_finite() {
+            pgrx::error!("pgquant_rolling_vol: Returns must contain only finite values.");
+        }
+
         if sym != current_symbol {
             current_symbol = sym.clone();
             window_vals.clear();
@@ -197,7 +202,47 @@ pub fn pgquant_rolling_vol(
 #[pg_schema]
 mod tests {
     use pgrx::prelude::*;
+    #[pg_test(error = "pgquant_rolling_vol: Returns must contain only finite values.")]
+    fn test_rolling_vol_nan_return() {
+        Spi::run(
+            "SELECT * FROM pgquant_rolling_vol($$
+                SELECT * FROM (VALUES
+                    ('A', DATE '2026-01-01', 0.01::float8),
+                    ('A', DATE '2026-01-02', 'NaN'::float8),
+                    ('A', DATE '2026-01-03', 0.03::float8)
+                ) AS t(symbol, date, ret)
+            $$, 3);",
+        )
+        .unwrap();
+    }
 
+    #[pg_test(error = "pgquant_rolling_vol: Returns must contain only finite values.")]
+    fn test_rolling_vol_positive_infinite_return() {
+        Spi::run(
+            "SELECT * FROM pgquant_rolling_vol($$
+                SELECT * FROM (VALUES
+                    ('A', DATE '2026-01-01', 0.01::float8),
+                    ('A', DATE '2026-01-02', 'Infinity'::float8),
+                    ('A', DATE '2026-01-03', 0.03::float8)
+                ) AS t(symbol, date, ret)
+            $$, 3);",
+        )
+        .unwrap();
+    }
+
+    #[pg_test(error = "pgquant_rolling_vol: Returns must contain only finite values.")]
+    fn test_rolling_vol_negative_infinite_return() {
+        Spi::run(
+            "SELECT * FROM pgquant_rolling_vol($$
+                SELECT * FROM (VALUES
+                    ('A', DATE '2026-01-01', 0.01::float8),
+                    ('A', DATE '2026-01-02', '-Infinity'::float8),
+                    ('A', DATE '2026-01-03', 0.03::float8)
+                ) AS t(symbol, date, ret)
+            $$, 3);",
+        )
+        .unwrap();
+    }
     #[pg_test]
     fn test_pgquant_rolling_vol() {
         Spi::run("CREATE TEMP TABLE test_rolling_returns (symbol text, date date, return_val double precision);").unwrap();
