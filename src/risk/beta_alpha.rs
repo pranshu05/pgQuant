@@ -150,6 +150,16 @@ mod unit_tests {
 mod tests {
     use super::*;
 
+    #[pg_test(error = "Benchmark variance must be non-zero to compute beta")]
+    fn test_pg_beta_constant_benchmark() {
+        pgquant_beta(vec![0.01, 0.02, 0.03], vec![0.1, 0.1, 0.1]);
+    }
+
+    #[pg_test(error = "Benchmark variance must be non-zero to compute beta")]
+    fn test_pg_alpha_constant_benchmark() {
+        pgquant_alpha(vec![0.01, 0.02, 0.03], vec![0.1, 0.1, 0.1]);
+    }
+
     #[pg_test]
     fn test_pg_beta_alpha() {
         let benchmark = vec![0.01, -0.02, 0.03];
