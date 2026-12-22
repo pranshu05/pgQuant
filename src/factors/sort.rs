@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 /// Sorts and buckets stocks cross-sectionally by a characteristic.
 /// The input query must return (symbol TEXT, date DATE, value DOUBLE PRECISION or NUMERIC).
+/// Characteristic values must be finite; NaN and infinities are rejected.
 /// Returns a flattened table of (symbol, date, bucket_id).
 /// Bucket IDs are 1-indexed, where 1 is the lowest characteristic value.
 /// The number of buckets is capped at the number of assets for each date.
@@ -34,6 +35,12 @@ pub fn pgquant_portfolio_sort(
     // Group by date: date -> Vec<(symbol, value)>
     let mut grouped_by_date: BTreeMap<pgrx::datum::Date, Vec<(String, f64)>> = BTreeMap::new();
     for (sym, date, val) in data {
+        if !val.is_finite() {
+            pgrx::error!(
+                "pgquant_portfolio_sort: Characteristic values must contain only finite values."
+            );
+        }
+
         grouped_by_date.entry(date).or_default().push((sym, val));
     }
 
@@ -41,7 +48,10 @@ pub fn pgquant_portfolio_sort(
 
     for (date, mut records) in grouped_by_date {
         // Sort by characteristic value ascending
-        records.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        records.sort_by(|a, b| {
+            a.1.partial_cmp(&b.1)
+                .expect("characteristic values are finite")
+        });
         let n = records.len() as f64;
         let effective_buckets = (num_buckets as usize).min(records.len()) as i32;
 
@@ -61,6 +71,148 @@ pub fn pgquant_portfolio_sort(
 #[pg_schema]
 mod tests {
     use super::*;
+
+    #[pg_test(
+        error = "pgquant_portfolio_sort: Characteristic values must contain only finite values."
+    )]
+    fn test_portfolio_sort_nan() {
+        Spi::run(
+            "SELECT * FROM pgquant_portfolio_sort($$
+                SELECT symbol, date, val
+                FROM (VALUES
+                    (1, 'A', DATE '2026-01-01', 30.0::float8),
+                    (2, 'B', DATE '2026-01-01', 'NaN'::float8),
+                    (3, 'C', DATE '2026-01-01', 10.0::float8)
+                ) AS t(ord, symbol, date, val)
+                ORDER BY ord ASC
+            $$, 3);",
+        )
+        .unwrap();
+    }
+
+    #[pg_test(
+        error = "pgquant_portfolio_sort: Characteristic values must contain only finite values."
+    )]
+    fn test_portfolio_sort_nan_reversed() {
+        Spi::run(
+            "SELECT * FROM pgquant_portfolio_sort($$
+                SELECT symbol, date, val
+                FROM (VALUES
+                    (1, 'A', DATE '2026-01-01', 30.0::float8),
+                    (2, 'B', DATE '2026-01-01', 'NaN'::float8),
+                    (3, 'C', DATE '2026-01-01', 10.0::float8)
+                ) AS t(ord, symbol, date, val)
+                ORDER BY ord DESC
+            $$, 3);",
+        )
+        .unwrap();
+    }
+
+    #[pg_test(
+        error = "pgquant_portfolio_sort: Characteristic values must contain only finite values."
+    )]
+    fn test_portfolio_sort_positive_infinity() {
+        Spi::run(
+            "SELECT * FROM pgquant_portfolio_sort($$
+                SELECT symbol, date, val
+                FROM (VALUES
+                    (1, 'A', DATE '2026-01-01', 30.0::float8),
+                    (2, 'B', DATE '2026-01-01', 'Infinity'::float8),
+                    (3, 'C', DATE '2026-01-01', 10.0::float8)
+                ) AS t(ord, symbol, date, val)
+                ORDER BY ord ASC
+            $$, 3);",
+        )
+        .unwrap();
+    }
+
+    #[pg_test(
+        error = "pgquant_portfolio_sort: Characteristic values must contain only finite values."
+    )]
+    fn test_portfolio_sort_negative_infinity() {
+        Spi::run(
+            "SELECT * FROM pgquant_portfolio_sort($$
+                SELECT symbol, date, val
+                FROM (VALUES
+                    (1, 'A', DATE '2026-01-01', 30.0::float8),
+                    (2, 'B', DATE '2026-01-01', '-Infinity'::float8),
+                    (3, 'C', DATE '2026-01-01', 10.0::float8)
+                ) AS t(ord, symbol, date, val)
+                ORDER BY ord ASC
+            $$, 3);",
+        )
+        .unwrap();
+    }
+
+    #[pg_test]
+    fn test_portfolio_sort_finite_values() {
+        for sql_type in ["double precision", "numeric"] {
+            let query = format!(
+                "SELECT * FROM (VALUES
+                    ('A'::text, DATE '2026-01-01', 10.0::{0}),
+                    ('B', DATE '2026-01-01', -10.0::{0}),
+                    ('C', DATE '2026-01-01', 0.0::{0})
+                ) AS t(symbol, date, val)",
+                sql_type
+            );
+
+            let mut rows: Vec<_> = pgquant_portfolio_sort(&query, 3).unwrap().collect();
+
+            rows.sort_by_key(|row| row.0.clone());
+
+            let assignments: Vec<_> = rows.iter().map(|row| (row.0.as_str(), row.2)).collect();
+
+            assert_eq!(assignments, vec![("A", 3), ("B", 1), ("C", 2)]);
+        }
+    }
+
+    #[pg_test(
+        error = "pgquant_portfolio_sort: Characteristic values must contain only finite values."
+    )]
+    fn test_portfolio_sort_alias_nan() {
+        Spi::run(
+            "SELECT * FROM pgq_portfolio_sort($$
+                SELECT 'A'::text, DATE '2026-01-01', 'NaN'::float8
+            $$, 1);",
+        )
+        .unwrap();
+    }
+
+    #[pg_test(
+        error = "pgquant_portfolio_sort: Characteristic values must contain only finite values."
+    )]
+    fn test_portfolio_sort_numeric_nan() {
+        Spi::run(
+            "SELECT * FROM pgquant_portfolio_sort($$
+                SELECT 'A'::text, DATE '2026-01-01', 'NaN'::numeric
+            $$, 1);",
+        )
+        .unwrap();
+    }
+
+    #[pg_test(
+        error = "pgquant_portfolio_sort: Characteristic values must contain only finite values."
+    )]
+    fn test_portfolio_sort_numeric_positive_infinity() {
+        Spi::run(
+            "SELECT * FROM pgquant_portfolio_sort($$
+                SELECT 'A'::text, DATE '2026-01-01', 'Infinity'::numeric
+            $$, 1);",
+        )
+        .unwrap();
+    }
+
+    #[pg_test(
+        error = "pgquant_portfolio_sort: Characteristic values must contain only finite values."
+    )]
+    fn test_portfolio_sort_numeric_negative_infinity() {
+        Spi::run(
+            "SELECT * FROM pgquant_portfolio_sort($$
+                SELECT 'A'::text, DATE '2026-01-01', '-Infinity'::numeric
+            $$, 1);",
+        )
+        .unwrap();
+    }
 
     #[pg_test]
     fn test_pgquant_portfolio_sort() {
