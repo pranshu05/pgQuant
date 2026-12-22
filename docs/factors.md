@@ -38,6 +38,7 @@ Constructs the Fama-French SMB (Small Minus Big) factor return from a double-sor
     - `btm_bucket`: 1 (Growth), 2 (Neutral), or 3 (Value).
     - `weight`: The weight of the asset in the bucket (e.g. market cap for value-weighted, or `1.0` for equal-weighted).
 - **Returns:** A table of `(date DATE, smb_return DOUBLE PRECISION)`.
+- **Missing legs:** Dates without either the small or big leg are omitted.
 - **Example:**
   ```sql
   SELECT * FROM pgquant_construct_smb($$
@@ -62,6 +63,7 @@ Constructs the Fama-French HML (High Minus Low) factor return. It uses the exact
 
 - **Arguments:** Same as `pgquant_construct_smb`.
 - **Returns:** A table of `(date DATE, hml_return DOUBLE PRECISION)`.
+- **Missing legs:** Dates without either the value or growth leg are omitted.
 - **Example:**
   ```sql
   SELECT * FROM pgquant_construct_hml($$
@@ -90,6 +92,7 @@ Constructs the WML (Winners Minus Losers) momentum factor return. Similar to SMB
     - `mom_bucket`: 1 (Losers), 2 (Neutral), or 3 (Winners).
     - `weight`: The weight of the asset in the bucket (e.g. market cap for value-weighted, or `1.0` for equal-weighted).
 - **Returns:** A table of `(date DATE, wml_return DOUBLE PRECISION)`.
+- **Missing legs:** Dates without either the winner or loser leg are omitted.
 - **Example:**
   ```sql
   SELECT * FROM pgquant_construct_wml($$
@@ -108,6 +111,15 @@ Constructs the WML (Winners Minus Losers) momentum factor return. Similar to SMB
   date       | wml_return
   2026-01-01 | 0.075
   ```
+
+### `pgquant_construct_ff_factors(query TEXT)`
+Constructs SMB and HML factor returns in a single pass.
+
+- **Arguments:** Same as `pgquant_construct_smb`.
+- **Returns:** A table of `(date DATE, smb_return DOUBLE PRECISION, hml_return DOUBLE PRECISION)`.
+- **Missing legs:** Every input date is preserved. Each factor is calculated independently and returned as `NULL` when either of its opposing legs is unavailable, including when both factors are unavailable.
+
+For all factor construction functions, available portfolio buckets are averaged using the existing methodology. A leg is unavailable when none of its constituent buckets has positive total weight. A genuine zero portfolio return is valid and is not treated as missing.
 
 ### `pgquant_factor_regression(asset_returns DOUBLE PRECISION[], factor_returns DOUBLE PRECISION[], n_factors INT)`
 Runs an ordinary least squares (OLS) regression with an intercept on `asset_returns` against a flattened row-major `T x K` matrix `factor_returns` (`K = n_factors`), returning factor alpha (`intercept`), factor loadings (`factor_1` through `factor_K`), standard errors, t-statistics, and two-sided Student-t p-values with `T - K - 1` degrees of freedom.
@@ -161,6 +173,8 @@ Returns goodness-of-fit summary statistics for the same OLS factor regression sp
     SELECT p.date, p.ret, ff.smb_return, ff.hml_return
     FROM portfolio_returns p
     JOIN ff ON ff.date = p.date
+    WHERE ff.smb_return IS NOT NULL
+      AND ff.hml_return IS NOT NULL
   ),
   asset_vec AS (
     SELECT array_agg(ret ORDER BY date) AS asset_rets FROM aligned
