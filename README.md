@@ -46,6 +46,7 @@ pgQuant is a PostgreSQL extension written in Rust with `pgrx` that brings quanti
 
 **Derivatives** ([docs/derivatives.md](docs/derivatives.md))
 - European option pricing with the Black-Scholes-Merton model including a continuous dividend yield (`pgquant_bs_price`), Greeks (`pgquant_bs_greeks`), and implied volatility (`pgquant_implied_volatility`).
+- American call/put pricing with the Cox-Ross-Rubinstein binomial tree (`pgquant_binomial_american`).
 
 ## Installation
 

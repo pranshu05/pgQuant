@@ -739,6 +739,31 @@ pub fn pgq_implied_volatility(
     )
 }
 
+/// `pgq_` alias for [`crate::derivatives::binomial::pgquant_binomial_american`].
+#[allow(clippy::too_many_arguments)]
+#[pg_extern]
+pub fn pgq_binomial_american(
+    spot: f64,
+    strike: f64,
+    time: f64,
+    rate: f64,
+    volatility: f64,
+    option_type: &str,
+    dividend_yield: default!(f64, 0.0),
+    steps: default!(i32, 500),
+) -> f64 {
+    crate::derivatives::binomial::pgquant_binomial_american(
+        spot,
+        strike,
+        time,
+        rate,
+        volatility,
+        option_type,
+        dividend_yield,
+        steps,
+    )
+}
+
 #[cfg(feature = "pg_test")]
 #[pg_schema]
 mod tests {
