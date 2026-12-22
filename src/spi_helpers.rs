@@ -9,7 +9,9 @@ fn is_numeric_column(
     table: &pgrx::spi::SpiTupleTable<'_>,
     ordinal: usize,
 ) -> Result<bool, pgrx::spi::Error> {
-    Ok(table.column_type_oid(ordinal)?.value() == pgrx::pg_sys::NUMERICOID)
+    let oid = table.column_type_oid(ordinal)?.value();
+    let base_oid = unsafe { pgrx::pg_sys::getBaseType(oid) };
+    Ok(base_oid == pgrx::pg_sys::NUMERICOID)
 }
 
 /// Reads a `numeric` column as `f64`.
@@ -115,6 +117,64 @@ pub fn fetch_factor_panel(query: &str) -> Result<Vec<FactorPanelRow>, pgrx::spi:
 mod tests {
     use super::{fetch_factor_panel, fetch_timeseries};
     use pgrx::prelude::*;
+
+    #[pg_test]
+    fn test_fetch_timeseries_numeric_domain() {
+        Spi::run("CREATE DOMAIN pg_temp.test_px AS numeric(20,6);").unwrap();
+
+        Spi::run(
+            "CREATE TEMP TABLE test_prices_domain
+             (symbol text, date date, price pg_temp.test_px);",
+        )
+        .unwrap();
+
+        Spi::run(
+            "INSERT INTO test_prices_domain VALUES
+                ('AAPL', '2026-01-01', 150.50),
+                ('MSFT', '2026-01-01', 300.00);",
+        )
+        .unwrap();
+
+        let query = "SELECT symbol, date, price FROM test_prices_domain ORDER BY symbol";
+        let results = fetch_timeseries(query).expect("Failed to fetch numeric domain timeseries");
+
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].0, "AAPL");
+        assert_eq!(results[0].2, 150.5);
+        assert_eq!(results[1].0, "MSFT");
+        assert_eq!(results[1].2, 300.0);
+    }
+
+    #[pg_test]
+    fn test_fetch_factor_panel_numeric_domain() {
+        Spi::run("CREATE DOMAIN pg_temp.test_panel_value AS numeric(20,6);").unwrap();
+
+        Spi::run(
+            "CREATE TEMP TABLE test_panel_domain
+             (symbol text, date date,
+              ret pg_temp.test_panel_value,
+              bucket1 int, bucket2 int,
+              weight pg_temp.test_panel_value);",
+        )
+        .unwrap();
+
+        Spi::run(
+            "INSERT INTO test_panel_domain VALUES
+                ('A', '2026-01-01', 0.125, 1, 2, 2.5);",
+        )
+        .unwrap();
+
+        let query = "SELECT symbol, date, ret, bucket1, bucket2, weight FROM test_panel_domain";
+        let results =
+            fetch_factor_panel(query).expect("Failed to fetch numeric domain factor panel");
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].0, "A");
+        assert_eq!(results[0].2, 0.125);
+        assert_eq!(results[0].3, 1);
+        assert_eq!(results[0].4, 2);
+        assert_eq!(results[0].5, 2.5);
+    }
 
     #[pg_test]
     fn test_fetch_timeseries() {
