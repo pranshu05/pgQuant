@@ -4,11 +4,25 @@ use std::collections::BTreeMap;
 
 type DateFactorMap<'a> = BTreeMap<pgrx::datum::Date, Vec<&'a FactorPanelRow>>;
 
+/// Calculates a factor spread only when both portfolio legs exist.
+fn factor_spread(
+    first_sum: f64,
+    first_count: f64,
+    second_sum: f64,
+    second_count: f64,
+) -> Option<f64> {
+    if first_count > 0.0 && second_count > 0.0 {
+        Some(first_sum / first_count - second_sum / second_count)
+    } else {
+        None
+    }
+}
+
 /// Internal helper to calculate 6-portfolio returns (2x3 sort) for a given date
 /// Expects data: (symbol, date, return, size_bucket (1..2), value_bucket (1..3), weight)
 fn calculate_daily_factor_returns(
     data: &[FactorPanelRow],
-) -> BTreeMap<pgrx::datum::Date, (f64, f64)> {
+) -> BTreeMap<pgrx::datum::Date, (Option<f64>, Option<f64>)> {
     // Returns (SMB, HML)
     // Group by date
     let mut by_date: DateFactorMap = BTreeMap::new();
@@ -45,7 +59,7 @@ fn calculate_daily_factor_returns(
             }
         }
 
-        // Fama-French formulations with missing bucket compensation
+        // Average available portfolios, requiring both opposing factor legs.
         // SMB: Small (size 0) vs Big (size 1)
         let mut small_sum = 0.0;
         let mut small_count = 0.0;
@@ -55,11 +69,6 @@ fn calculate_daily_factor_returns(
                 small_count += 1.0;
             }
         }
-        let small_avg = if small_count > 0.0 {
-            small_sum / small_count
-        } else {
-            0.0
-        };
 
         let mut big_sum = 0.0;
         let mut big_count = 0.0;
@@ -69,13 +78,8 @@ fn calculate_daily_factor_returns(
                 big_count += 1.0;
             }
         }
-        let big_avg = if big_count > 0.0 {
-            big_sum / big_count
-        } else {
-            0.0
-        };
 
-        let smb = small_avg - big_avg;
+        let smb = factor_spread(small_sum, small_count, big_sum, big_count);
 
         // HML: Value (btm 2) vs Growth (btm 0)
         let mut value_sum = 0.0;
@@ -88,11 +92,6 @@ fn calculate_daily_factor_returns(
             value_sum += p_ret[1][2];
             value_count += 1.0;
         }
-        let value_avg = if value_count > 0.0 {
-            value_sum / value_count
-        } else {
-            0.0
-        };
 
         let mut growth_sum = 0.0;
         let mut growth_count = 0.0;
@@ -104,13 +103,8 @@ fn calculate_daily_factor_returns(
             growth_sum += p_ret[1][0];
             growth_count += 1.0;
         }
-        let growth_avg = if growth_count > 0.0 {
-            growth_sum / growth_count
-        } else {
-            0.0
-        };
 
-        let hml = value_avg - growth_avg;
+        let hml = factor_spread(value_sum, value_count, growth_sum, growth_count);
 
         factors.insert(date, (smb, hml));
     }
@@ -119,6 +113,7 @@ fn calculate_daily_factor_returns(
 }
 
 /// Constructs the Fama-French SMB factor return from a double-sort panel.
+/// Dates without either the small or big leg are omitted.
 /// Query must return (symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC, size_bucket INT, btm_bucket INT, weight DOUBLE PRECISION or NUMERIC)
 #[pg_extern]
 pub fn pgquant_construct_smb(
@@ -130,12 +125,13 @@ pub fn pgquant_construct_smb(
     let data = crate::spi_helpers::fetch_factor_panel(query)?;
     let factors = calculate_daily_factor_returns(&data);
 
-    Ok(TableIterator::new(
-        factors.into_iter().map(|(date, (smb, _))| (date, smb)),
-    ))
+    Ok(TableIterator::new(factors.into_iter().filter_map(
+        |(date, (smb, _))| smb.map(|value| (date, value)),
+    )))
 }
 
 /// Constructs the Fama-French HML factor return from a double-sort panel.
+/// Dates without either the value or growth leg are omitted.
 /// Query must return (symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC, size_bucket INT, btm_bucket INT, weight DOUBLE PRECISION or NUMERIC)
 #[pg_extern]
 pub fn pgquant_construct_hml(
@@ -147,14 +143,16 @@ pub fn pgquant_construct_hml(
     let data = crate::spi_helpers::fetch_factor_panel(query)?;
     let factors = calculate_daily_factor_returns(&data);
 
-    Ok(TableIterator::new(
-        factors.into_iter().map(|(date, (_, hml))| (date, hml)),
-    ))
+    Ok(TableIterator::new(factors.into_iter().filter_map(
+        |(date, (_, hml))| hml.map(|value| (date, value)),
+    )))
 }
 
 /// Constructs both Fama-French SMB and HML factor returns in a single pass.
+/// Preserves every input date, returning NULL for each undefined factor.
 /// Query must return (symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC, size_bucket INT, btm_bucket INT, weight DOUBLE PRECISION or NUMERIC)
 #[pg_extern]
+#[allow(clippy::type_complexity)]
 pub fn pgquant_construct_ff_factors(
     query: &str,
 ) -> Result<
@@ -162,8 +160,8 @@ pub fn pgquant_construct_ff_factors(
         'static,
         (
             name!(date, pgrx::datum::Date),
-            name!(smb_return, f64),
-            name!(hml_return, f64),
+            name!(smb_return, Option<f64>),
+            name!(hml_return, Option<f64>),
         ),
     >,
     pgrx::spi::Error,
@@ -179,6 +177,7 @@ pub fn pgquant_construct_ff_factors(
 }
 
 /// Constructs the Fama-French WML (Momentum) factor return from a double-sort panel.
+/// Dates without either the winner or loser leg are omitted.
 /// Query must return (symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC, size_bucket INT, mom_bucket INT, weight DOUBLE PRECISION or NUMERIC)
 /// Momentum buckets should be 1 (Losers), 2 (Neutral), 3 (Winners).
 #[pg_extern]
@@ -191,9 +190,34 @@ pub fn pgquant_construct_wml(
     let data = crate::spi_helpers::fetch_factor_panel(query)?;
     let factors = calculate_daily_factor_returns(&data);
 
-    Ok(TableIterator::new(
-        factors.into_iter().map(|(date, (_, wml))| (date, wml)),
-    ))
+    Ok(TableIterator::new(factors.into_iter().filter_map(
+        |(date, (_, wml))| wml.map(|value| (date, value)),
+    )))
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn test_factor_spread_requires_both_legs() {
+        assert_eq!(factor_spread(0.04, 1.0, 0.0, 0.0), None);
+        assert_eq!(factor_spread(0.0, 0.0, 0.04, 1.0), None);
+        assert_eq!(factor_spread(0.0, 0.0, 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn test_factor_spread_preserves_genuine_zero() {
+        assert_eq!(factor_spread(0.04, 1.0, 0.0, 1.0), Some(0.04));
+        assert_eq!(factor_spread(0.0, 1.0, 0.04, 1.0), Some(-0.04));
+        assert_eq!(factor_spread(0.0, 1.0, 0.0, 1.0), Some(0.0));
+    }
+
+    #[test]
+    fn test_factor_spread_averages_available_portfolios() {
+        let result = factor_spread(0.12, 3.0, 0.06, 2.0).unwrap();
+        assert!((result - 0.01).abs() < 1e-12);
+    }
 }
 
 #[cfg(feature = "pg_test")]
@@ -258,8 +282,8 @@ mod tests {
         let result = pgquant_construct_ff_factors(query).unwrap();
         let rows: Vec<_> = result.collect();
         assert_eq!(rows.len(), 1);
-        assert!((rows[0].1 - 0.0133333333333333).abs() < 1e-6);
-        assert!((rows[0].2 - 0.075).abs() < 1e-6);
+        assert!((rows[0].1.unwrap() - 0.0133333333333333).abs() < 1e-6);
+        assert!((rows[0].2.unwrap() - 0.075).abs() < 1e-6);
     }
 
     #[pg_test]
@@ -284,8 +308,8 @@ mod tests {
         let rows: Vec<_> = pgquant_construct_ff_factors(query).unwrap().collect();
 
         assert_eq!(rows.len(), 1);
-        assert!((rows[0].1 - 0.0133333333333333).abs() < 1e-6);
-        assert!((rows[0].2 - 0.075).abs() < 1e-6);
+        assert!((rows[0].1.unwrap() - 0.0133333333333333).abs() < 1e-6);
+        assert!((rows[0].2.unwrap() - 0.075).abs() < 1e-6);
     }
 
     #[pg_test]
@@ -314,5 +338,151 @@ mod tests {
         // Losers = (0.10 + 0.08)/2 = 0.09
         // WML = Winners - Losers = 0.015 - 0.09 = -0.075
         assert!((rows[0].1 - (-0.075)).abs() < 1e-6);
+    }
+
+    const ISSUE77_PANEL: &str = "
+        SELECT symbol, date::date, ret, size_bucket,
+               other_bucket, 1.0::double precision
+        FROM (VALUES
+            ('A', '2026-01-01', 0.02::double precision, 1, 1),
+            ('B', '2026-01-01', 0.05, 1, 2),
+            ('C', '2026-01-01', 0.10, 1, 3),
+            ('D', '2026-01-01', 0.01, 2, 1),
+            ('E', '2026-01-01', 0.04, 2, 2),
+            ('F', '2026-01-01', 0.08, 2, 3),
+
+            ('A', '2026-01-02', 0.02, 1, 1),
+            ('B', '2026-01-02', 0.04, 1, 2),
+            ('C', '2026-01-02', 0.06, 1, 3),
+
+            ('A', '2026-01-03', 0.06, 1, 3),
+            ('D', '2026-01-03', 0.02, 2, 3),
+
+            ('A', '2026-01-04', 0.04, 1, 1),
+            ('D', '2026-01-04', 0.02, 2, 1),
+
+            ('A', '2026-01-05', 0.02, 1, 1),
+            ('C', '2026-01-05', 0.06, 1, 3),
+            ('D', '2026-01-05', 0.00, 2, 1),
+            ('F', '2026-01-05', 0.00, 2, 3),
+
+            ('D', '2026-01-06', 0.02, 2, 1),
+            ('F', '2026-01-06', 0.04, 2, 3),
+
+            ('A', '2026-01-07', 0.03, 1, 2)
+        ) AS panel(symbol, date, ret, size_bucket, other_bucket)
+    ";
+
+    #[pg_test]
+    fn test_pgquant_smb_missing_legs() {
+        let rows: Vec<_> = pgquant_construct_smb(ISSUE77_PANEL).unwrap().collect();
+
+        assert_eq!(rows.len(), 4);
+
+        let expected = [0.013333333333333333, 0.04, 0.02, 0.04];
+
+        for (row, want) in rows.iter().zip(expected) {
+            assert!((row.1 - want).abs() < 1e-12);
+        }
+
+        let dates_match = Spi::get_one::<bool>(&format!(
+            "SELECT array_agg(date ORDER BY date) =
+             ARRAY[DATE '2026-01-01', DATE '2026-01-03',
+                   DATE '2026-01-04', DATE '2026-01-05']
+             FROM pgquant_construct_smb($${}$$)",
+            ISSUE77_PANEL
+        ))
+        .unwrap();
+
+        assert_eq!(dates_match, Some(true));
+    }
+
+    #[pg_test]
+    fn test_pgquant_hml_missing_legs() {
+        let rows: Vec<_> = pgquant_construct_hml(ISSUE77_PANEL).unwrap().collect();
+
+        assert_eq!(rows.len(), 4);
+
+        let expected = [0.075, 0.04, 0.02, 0.02];
+
+        for (row, want) in rows.iter().zip(expected) {
+            assert!((row.1 - want).abs() < 1e-12);
+        }
+
+        let dates_match = Spi::get_one::<bool>(&format!(
+            "SELECT array_agg(date ORDER BY date) =
+             ARRAY[DATE '2026-01-01', DATE '2026-01-02',
+                   DATE '2026-01-05', DATE '2026-01-06']
+             FROM pgquant_construct_hml($${}$$)",
+            ISSUE77_PANEL
+        ))
+        .unwrap();
+
+        assert_eq!(dates_match, Some(true));
+    }
+
+    #[pg_test]
+    fn test_pgquant_wml_missing_legs() {
+        let rows: Vec<_> = pgquant_construct_wml(ISSUE77_PANEL).unwrap().collect();
+
+        assert_eq!(rows.len(), 4);
+
+        let expected = [0.075, 0.04, 0.02, 0.02];
+
+        for (row, want) in rows.iter().zip(expected) {
+            assert!((row.1 - want).abs() < 1e-12);
+        }
+
+        let dates_match = Spi::get_one::<bool>(&format!(
+            "SELECT array_agg(date ORDER BY date) =
+             ARRAY[DATE '2026-01-01', DATE '2026-01-02',
+                   DATE '2026-01-05', DATE '2026-01-06']
+             FROM pgquant_construct_wml($${}$$)",
+            ISSUE77_PANEL
+        ))
+        .unwrap();
+
+        assert_eq!(dates_match, Some(true));
+    }
+
+    #[pg_test]
+    fn test_pgquant_ff_factors_preserve_missing_legs_as_null() {
+        let result = Spi::get_one::<bool>(&format!(
+            "WITH actual AS (
+                SELECT * FROM pgquant_construct_ff_factors($${}$$)
+            ), expected(date, smb, hml) AS (
+                VALUES
+                    (DATE '2026-01-01',
+                     0.013333333333333333::double precision,
+                     0.075::double precision),
+                    (DATE '2026-01-02', NULL, 0.04),
+                    (DATE '2026-01-03', 0.04, NULL),
+                    (DATE '2026-01-04', 0.02, NULL),
+                    (DATE '2026-01-05', 0.04, 0.02),
+                    (DATE '2026-01-06', NULL, 0.02),
+                    (DATE '2026-01-07', NULL, NULL)
+            )
+            SELECT
+                (SELECT COUNT(*) FROM actual) = 7
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM actual a
+                    FULL JOIN expected e USING (date)
+                    WHERE a.date IS NULL
+                       OR e.date IS NULL
+                       OR NOT COALESCE(
+                           ABS(a.smb_return - e.smb) < 1e-12,
+                           a.smb_return IS NULL AND e.smb IS NULL
+                       )
+                       OR NOT COALESCE(
+                           ABS(a.hml_return - e.hml) < 1e-12,
+                           a.hml_return IS NULL AND e.hml IS NULL
+                       )
+                )",
+            ISSUE77_PANEL
+        ))
+        .unwrap();
+
+        assert_eq!(result, Some(true));
     }
 }

@@ -381,6 +381,7 @@ pub fn pgq_construct_hml(
 
 /// `pgq_` alias for [`crate::factors::fama_french::pgquant_construct_ff_factors`].
 #[pg_extern]
+#[allow(clippy::type_complexity)]
 pub fn pgq_construct_ff_factors(
     query: &str,
 ) -> Result<
@@ -388,8 +389,8 @@ pub fn pgq_construct_ff_factors(
         'static,
         (
             name!(date, pgrx::datum::Date),
-            name!(smb_return, f64),
-            name!(hml_return, f64),
+            name!(smb_return, Option<f64>),
+            name!(hml_return, Option<f64>),
         ),
     >,
     pgrx::spi::Error,
