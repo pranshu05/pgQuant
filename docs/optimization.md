@@ -30,6 +30,15 @@ pgquant_mv_optimize_unconstrained
 {0.7894736842105262,0.8421052631578947}
 ```
 
+### `pgquant_mv_optimize_constrained(returns FLOAT[], cov_matrix FLOAT[], risk_free_rate FLOAT, risk_aversion FLOAT)`
+
+Computes long-only mean-variance portfolio weights using quadratic programming.
+
+- **Arguments:** Same as `pgquant_mv_optimize_unconstrained`.
+- **Returns:** Non-negative weights summing to 1.
+- **Validation:** All inputs must be finite. Risk aversion must be strictly positive.
+- **Numerical precision:** Nonzero covariance entries are preserved. Common linear offsets are removed and small objectives are rescaled without changing the mathematical minimizer.
+
 ## Black-Litterman Model
 
 The Black-Litterman model combines market equilibrium returns with subjective investor views to produce stable expected returns, resolving the sensitivity issues of standard mean-variance optimization.
