@@ -9,6 +9,7 @@ Sorts and buckets stocks cross-sectionally for each date based on a characterist
   - `query`: A SQL query returning exactly `(symbol TEXT, date DATE, characteristic_value DOUBLE PRECISION or NUMERIC)`.
   - `num_buckets`: The number of quantiles to divide the cross-section into (e.g. 2 for median split, 5 for quintiles, 10 for deciles).
 - **Returns:** A flattened table with columns `(symbol TEXT, date DATE, bucket INT)`.
+- **Input validation:** Characteristic values must be finite. NaN and positive or negative infinity raise a descriptive PostgreSQL error.
 - **Note:** Bucket 1 contains the lowest characteristic values. For each date, the effective number of buckets is the smaller of `num_buckets` and the number of available assets.
 - **Example:**
   ```sql
