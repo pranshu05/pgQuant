@@ -27,6 +27,9 @@ fn compute_beta_alpha_stats(
         return Err("Benchmark returns array cannot contain NaN or infinite values");
     }
 
+    if benchmark.iter().all(|&r| r == benchmark[0]) {
+        return Err("Benchmark variance must be non-zero to compute beta");
+    }
     let mean_asset = asset.iter().sum::<f64>() / asset.len() as f64;
     let mean_benchmark = benchmark.iter().sum::<f64>() / benchmark.len() as f64;
 
@@ -85,6 +88,15 @@ pub fn pgquant_alpha(asset_returns: Vec<f64>, benchmark_returns: Vec<f64>) -> f6
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+       
+    #[test]
+    fn test_constant_decimal_benchmark() {
+        let asset = [0.01, 0.02, 0.03];
+        let benchmark = [0.1, 0.1, 0.1];
+
+        assert!(compute_beta(&asset, &benchmark).is_err());
+        assert!(compute_alpha(&asset, &benchmark).is_err());
+    }
 
     #[test]
     fn test_beta_alpha_twice_benchmark() {
@@ -137,6 +149,16 @@ mod unit_tests {
 #[pg_schema]
 mod tests {
     use super::*;
+
+    #[pg_test(error = "Benchmark variance must be non-zero to compute beta")]
+    fn test_pg_beta_constant_benchmark() {
+        pgquant_beta(vec![0.01, 0.02, 0.03], vec![0.1, 0.1, 0.1]);
+    }
+
+    #[pg_test(error = "Benchmark variance must be non-zero to compute beta")]
+    fn test_pg_alpha_constant_benchmark() {
+        pgquant_alpha(vec![0.01, 0.02, 0.03], vec![0.1, 0.1, 0.1]);
+    }
 
     #[pg_test]
     fn test_pg_beta_alpha() {
