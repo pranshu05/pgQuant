@@ -37,7 +37,8 @@ impl WelfordAccumulator {
 }
 
 /// Computes rolling volatility over a slice of f64 values using sliding Welford
-/// with periodic exact recalculation every 500 steps to prevent floating-point drift.
+/// with recalculation every 500 steps or when significant floating-point
+/// cancellation is detected.
 pub fn compute_rolling_vol_series(values: &[f64], window: usize) -> Vec<f64> {
     if window <= 1 || values.len() < window {
         return Vec::new();
@@ -69,12 +70,23 @@ pub fn compute_rolling_vol_series(values: &[f64], window: usize) -> Vec<f64> {
             window_vals.push_back(val);
 
             let old_mean = mean;
+            let old_m2 = m2;
+
             mean += (x_new - x_old) / window as f64;
-            m2 += (x_new - old_mean) * (x_new - mean) - (x_old - old_mean) * (x_old - mean);
+
+            let added = (x_new - old_mean) * (x_new - mean);
+            let removed = (x_old - old_mean) * (x_old - mean);
+
+            m2 += added - removed;
+
+            // Detect significant floating-point cancellation.
+            let scale = old_m2.abs() + added.abs() + removed.abs();
+            let cancellation = m2 < 0.0 || (scale > 0.0 && m2 <= f64::EPSILON.sqrt() * scale);
 
             steps_since_recalc += 1;
-            if steps_since_recalc >= 500 {
-                // Periodic exact recalculation to eliminate accumulated floating-point drift
+
+            if steps_since_recalc >= 500 || cancellation {
+                // Recalculate to correct floating-point drift or cancellation.
                 let n_w = window_vals.len() as f64;
                 let exact_mean = window_vals.iter().sum::<f64>() / n_w;
                 let mut exact_m2 = 0.0;
@@ -166,12 +178,23 @@ pub fn pgquant_rolling_vol(
             window_vals.push_back(val);
 
             let old_mean = mean;
+            let old_m2 = m2;
+
             mean += (x_new - x_old) / window as f64;
-            m2 += (x_new - old_mean) * (x_new - mean) - (x_old - old_mean) * (x_old - mean);
+
+            let added = (x_new - old_mean) * (x_new - mean);
+            let removed = (x_old - old_mean) * (x_old - mean);
+
+            m2 += added - removed;
+
+            // Detect significant floating-point cancellation.
+            let scale = old_m2.abs() + added.abs() + removed.abs();
+            let cancellation = m2 < 0.0 || (scale > 0.0 && m2 <= f64::EPSILON.sqrt() * scale);
 
             steps_since_recalc += 1;
-            if steps_since_recalc >= 500 {
-                // Periodic exact recalculation to eliminate accumulated floating-point drift
+
+            if steps_since_recalc >= 500 || cancellation {
+                // Recalculate to correct floating-point drift or cancellation.
                 let n_w = window_vals.len() as f64;
                 let exact_mean = window_vals.iter().sum::<f64>() / n_w;
                 let mut exact_m2 = 0.0;
@@ -244,6 +267,31 @@ mod tests {
         .unwrap();
     }
     #[pg_test]
+    fn test_pgquant_rolling_vol_cancellation() {
+        let query = "
+        SELECT vol FROM pgquant_rolling_vol($$
+            SELECT * FROM (VALUES
+                ('A', DATE '2026-01-01', 0.2::float8),
+                ('A', DATE '2026-01-02', 0.01::float8),
+                ('A', DATE '2026-01-03', 0.01::float8),
+                ('A', DATE '2026-01-04', 0.010000001::float8)
+            ) AS t(symbol, date, ret)
+        $$, 3)
+        ORDER BY date DESC LIMIT 1;
+    ";
+
+        let vol = Spi::get_one::<f64>(query).unwrap().unwrap();
+        let expected = 0.000000001 / 3.0_f64.sqrt();
+
+        assert!(vol > 0.0);
+        assert!(
+            (vol - expected).abs() < 1e-15,
+            "Expected {}, got {}",
+            expected,
+            vol
+        );
+    }
+    #[pg_test]
     fn test_pgquant_rolling_vol() {
         Spi::run("CREATE TEMP TABLE test_rolling_returns (symbol text, date date, return_val double precision);").unwrap();
         Spi::run(
@@ -293,7 +341,42 @@ mod tests {
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+    #[test]
+    fn test_rolling_vol_cancellation() {
+        let values = [0.2, 0.01, 0.01, 0.010000001];
+        let window = 3;
 
+        let rolling = compute_rolling_vol_series(&values, window);
+
+        assert_eq!(rolling.len(), 2);
+
+        let last_window = &values[1..];
+        let mean = last_window.iter().sum::<f64>() / window as f64;
+
+        let m2: f64 = last_window.iter().map(|&x| (x - mean).powi(2)).sum();
+
+        let expected = (m2 / (window as f64 - 1.0)).sqrt();
+
+        assert!(rolling[1] > 0.0);
+
+        assert!(
+            (rolling[1] - expected).abs() < 1e-15,
+            "Expected {}, got {}",
+            expected,
+            rolling[1]
+        );
+    }
+    #[test]
+    fn test_rolling_vol_constant_window() {
+        let values = vec![0.01; 1000];
+        let rolling = compute_rolling_vol_series(&values, 3);
+
+        assert_eq!(rolling.len(), 998);
+
+        for vol in rolling {
+            assert!(vol.abs() < 1e-15, "Expected zero volatility, got {}", vol);
+        }
+    }
     #[test]
     fn test_welford_accumulator() {
         let mut acc = WelfordAccumulator::new();
