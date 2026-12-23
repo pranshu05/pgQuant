@@ -36,6 +36,8 @@ Computes the exponentially weighted (EWMA) covariance matrix of a return panel, 
 
 The weight of the `t`-th aligned date (newest last) is `lambda^(T-1-t) / sum_s lambda^(T-1-s)`, the weighted means and covariances are computed with those weights, and the result is multiplied by the bias correction `1 / (1 - sum_t w_t^2)` so the estimator uses the same `1 / (T - 1)` convention as `pgquant_sample_cov` (as `lambda -> 1`, the two agree).
 
+The bias correction is evaluated using a numerically stable formulation that avoids subtracting nearly equal floating-point values. A common weight factor is canceled before division to preserve accuracy for very small positive `lambda` values without changing the estimator.
+
 - **Arguments:**
   - `query`: A string containing a SQL query that returns exactly three columns: `(symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC)`. Dates are aligned list-wise like `pgquant_sample_cov`: only dates where every symbol has a return are used.
   - `lambda`: decay factor strictly between 0 and 1. Closer to 1 keeps more history (approaching the sample covariance); closer to 0 concentrates on the most recent observation. `0.94` is the standard RiskMetrics daily value.
