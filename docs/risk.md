@@ -77,7 +77,7 @@ Computes the Student-t Value at Risk using the inverse cumulative distribution f
 - **Arguments:**
   - `mean`: Finite location parameter of the Student-t distribution.
   - `stddev`: Positive, finite scale parameter of the Student-t distribution.
-  - `dof`: Positive, finite degrees of freedom.
+  - `dof`: Finite degrees of freedom strictly greater than 2. Degrees of freedom at or below 2 are rejected because the Student-t variance is undefined. The error is `Degrees of freedom must be > 2 for the Student-t variance to be defined`.
   - `confidence`: Confidence level (e.g., 0.95).
 - **Returns:** `DOUBLE PRECISION` — the negated return quantile at probability `1 - confidence`.
 - **Example:**
@@ -90,7 +90,7 @@ Computes the Student-t Expected Shortfall, the expected loss in the lower tail b
 - **Arguments:**
   - `mean`: Finite location parameter of the Student-t distribution.
   - `stddev`: Positive, finite scale parameter of the Student-t distribution.
-  - `dof`: Finite degrees of freedom strictly greater than 1. The function raises an error at or below 1 because the tail mean is undefined.
+  - `dof`: Finite degrees of freedom strictly greater than 2. Degrees of freedom at or below 2 are rejected because the Student-t variance is undefined (and for lower values the tail mean may also be undefined). The error is `Degrees of freedom must be > 2 for the Student-t variance to be defined`.
   - `confidence`: Confidence level (e.g., 0.95).
 - **Returns:** `DOUBLE PRECISION` — the negated conditional mean of returns in the lower tail.
 - **Example:**

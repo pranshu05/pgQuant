@@ -180,8 +180,8 @@ pub fn compute_var_t(
     if stddev <= 0.0 || stddev.is_nan() || stddev.is_infinite() {
         return Err("Standard deviation must be strictly positive and finite");
     }
-    if dof <= 0.0 || dof.is_nan() || dof.is_infinite() {
-        return Err("Degrees of freedom must be strictly positive and finite");
+    if dof <= 2.0 || dof.is_nan() || dof.is_infinite() {
+        return Err("Degrees of freedom must be > 2 for the Student-t variance to be defined");
     }
     let t_dist = StudentsT::new(mean, stddev, dof)
         .map_err(|_| "Failed to initialize Student-t distribution")?;
@@ -205,8 +205,8 @@ pub fn compute_es_t(
     if stddev <= 0.0 || stddev.is_nan() || stddev.is_infinite() {
         return Err("Standard deviation must be strictly positive and finite");
     }
-    if dof <= 1.0 || dof.is_nan() || dof.is_infinite() {
-        return Err("Degrees of freedom must be > 1 for Expected Shortfall to be defined");
+    if dof <= 2.0 || dof.is_nan() || dof.is_infinite() {
+        return Err("Degrees of freedom must be > 2 for the Student-t variance to be defined");
     }
     let alpha = 1.0 - confidence;
     let standard_t = StudentsT::new(0.0, 1.0, dof)
@@ -389,7 +389,93 @@ mod unit_tests {
     #[test]
     fn test_t_validation() {
         assert!(compute_var_t(0.0, 1.0, 0.0, 0.95).is_err());
-        assert!(compute_es_t(0.0, 1.0, 1.0, 0.95).is_err()); // dof must be > 1 for ES
+        assert!(compute_var_t(0.0, 1.0, 2.0, 0.95).is_err());
+        assert!(compute_es_t(0.0, 1.0, 1.0, 0.95).is_err());
+        assert!(compute_es_t(0.0, 1.0, 2.0, 0.95).is_err());
+    }
+
+    #[test]
+    fn test_t_dof_boundary_errors_documented_messages() {
+        for dof in [f64::NEG_INFINITY, -1.0, 0.0, 1.0, 2.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                compute_var_t(0.0, 1.0, dof, 0.95).unwrap_err(),
+                "Degrees of freedom must be > 2 for the Student-t variance to be defined"
+            );
+            assert_eq!(
+                compute_es_t(0.0, 1.0, dof, 0.95).unwrap_err(),
+                "Degrees of freedom must be > 2 for the Student-t variance to be defined"
+            );
+        }
+    }
+
+    #[test]
+    fn test_t_large_dof_approaches_gaussian() {
+        let mean = 0.001;
+        let stddev = 0.015;
+        for confidence in [0.90, 0.95, 0.99] {
+            let t_var = compute_var_t(mean, stddev, 1_000_000.0, confidence).unwrap();
+            let gaussian_var = compute_var_gaussian(mean, stddev, confidence).unwrap();
+            assert!((t_var - gaussian_var).abs() < 1e-5);
+
+            let t_es = compute_es_t(mean, stddev, 1_000_000.0, confidence).unwrap();
+            let gaussian_es = compute_es_gaussian(mean, stddev, confidence).unwrap();
+            assert!((t_es - gaussian_es).abs() < 2e-5);
+        }
+    }
+
+    #[test]
+    fn test_t_confidence_near_zero_and_one_is_finite() {
+        for confidence in [1e-12, 1.0 - 1e-12] {
+            let var = compute_var_t(0.0, 1.0, 5.0, confidence).unwrap();
+            let es = compute_es_t(0.0, 1.0, 5.0, confidence).unwrap();
+            assert!(var.is_finite());
+            assert!(es.is_finite());
+        }
+    }
+
+    #[test]
+    fn test_t_confidence_validation() {
+        for confidence in [f64::NEG_INFINITY, -0.1, 0.0, 1.0, 1.1, f64::INFINITY, f64::NAN] {
+            assert!(compute_var_t(0.0, 1.0, 5.0, confidence).is_err());
+            assert!(compute_es_t(0.0, 1.0, 5.0, confidence).is_err());
+        }
+    }
+
+    #[test]
+    fn test_t_var_es_monotonic_in_confidence() {
+        let confidences = [0.01, 0.50, 0.90, 0.95, 0.99];
+        let mut previous_var = f64::NEG_INFINITY;
+        let mut previous_es = f64::NEG_INFINITY;
+        for confidence in confidences {
+            let var = compute_var_t(0.0, 1.0, 5.0, confidence).unwrap();
+            let es = compute_es_t(0.0, 1.0, 5.0, confidence).unwrap();
+            assert!(var > previous_var);
+            assert!(es > previous_es);
+            previous_var = var;
+            previous_es = es;
+        }
+    }
+
+    #[test]
+    fn test_historical_empty_single_and_constant_series() {
+        assert!(compute_var_historical(Vec::new(), 0.95).is_err());
+
+        let single = compute_var_es_historical(vec![0.0125], 0.95).unwrap();
+        assert_eq!(single, (-0.0125, -0.0125));
+
+        let constant = compute_var_es_historical(vec![0.02; 5], 0.95).unwrap();
+        assert_eq!(constant, (-0.02, -0.02));
+    }
+
+    #[test]
+    fn test_historical_confidence_monotonic() {
+        let returns = vec![-0.05, -0.02, -0.01, 0.01, 0.02, 0.03];
+        let mut previous = f64::NEG_INFINITY;
+        for confidence in [0.50, 0.90, 0.95, 0.99] {
+            let (var, _) = compute_var_es_historical(returns.clone(), confidence).unwrap();
+            assert!(var >= previous);
+            previous = var;
+        }
     }
 }
 
@@ -410,5 +496,40 @@ mod tests {
         returns.extend_from_slice(&[-0.01, -0.02, -0.03, -0.04, -0.05]);
         let var = pgquant_var_historical(returns.clone(), 0.95);
         assert!((var - 0.01).abs() < 1e-6);
+    }
+
+    #[pg_test]
+    fn test_pg_t_large_dof_and_confidence() {
+        let var_t = pgquant_var_t(0.0, 1.0, 1_000_000.0, 0.95);
+        let var_normal = pgquant_var_gaussian(0.0, 1.0, 0.95);
+        assert!((var_t - var_normal).abs() < 1e-5);
+
+        let low = pgquant_var_t(0.0, 1.0, 5.0, 1e-12);
+        let high = pgquant_var_t(0.0, 1.0, 5.0, 1.0 - 1e-12);
+        assert!(low.is_finite());
+        assert!(high.is_finite());
+        assert!(high > low);
+    }
+
+    #[pg_test(error = "Degrees of freedom must be > 2 for the Student-t variance to be defined")]
+    fn test_pg_t_var_dof_boundary() {
+        pgquant_var_t(0.0, 1.0, 2.0, 0.95);
+    }
+
+    #[pg_test(error = "Degrees of freedom must be > 2 for the Student-t variance to be defined")]
+    fn test_pg_t_es_dof_boundary() {
+        pgquant_es_t(0.0, 1.0, 2.0, 0.95);
+    }
+
+    #[pg_test(error = "Confidence must be strictly between 0.0 and 1.0 (e.g., 0.95)")]
+    fn test_pg_t_confidence_boundary() {
+        pgquant_var_t(0.0, 1.0, 5.0, 1.0);
+    }
+
+    #[pg_test]
+    fn test_pg_historical_single_and_constant() {
+        assert_eq!(pgquant_var_historical(vec![0.0125], 0.95), -0.0125);
+        assert_eq!(pgquant_var_historical(vec![0.02; 5], 0.95), -0.02);
+        assert_eq!(pgquant_es_historical(vec![0.02; 5], 0.95), -0.02);
     }
 }
