@@ -31,6 +31,7 @@ pgQuant is a PostgreSQL extension written in Rust with `pgrx` that brings quanti
 
 **Covariance** ([docs/covariance.md](docs/covariance.md))
 - Sample covariance, flattened or as a matrix (`pgquant_sample_cov`, `pgquant_sample_cov_matrix`).
+- Rolling sample covariance matrices over aligned observation windows (`pgquant_rolling_cov_matrix`).
 - Ledoit-Wolf shrinkage towards a scaled identity and towards constant correlation (`pgquant_shrinkage_cov_lw`, `pgquant_shrinkage_cov_lw_matrix`, `pgquant_shrinkage_cov_cc`).
 - EWMA (RiskMetrics-style) covariance (`pgquant_ewma_cov`, `pgquant_ewma_cov_matrix`).
 

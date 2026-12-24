@@ -1,6 +1,6 @@
 # Covariance
 
-This module contains functions for computing the sample, shrinkage, and exponentially weighted (EWMA) covariance matrices of an asset panel. All functions here are also available under the `pgq_` prefix (e.g. `pgquant_sample_cov` / `pgq_sample_cov`); the `pgquant_` names are canonical.
+This module contains functions for computing the sample, rolling, shrinkage, and exponentially weighted (EWMA) covariance matrices of an asset panel. All functions here are also available under the `pgq_` prefix (e.g. `pgquant_sample_cov` / `pgq_sample_cov`); the `pgquant_` names are canonical.
 
 ### `pgquant_sample_cov(query TEXT)`
 Computes the sample covariance matrix for a panel of returns using list-wise deletion (only dates where all queried symbols have data are included). 
@@ -58,6 +58,64 @@ The same EWMA covariance matrix in compact row-major form, matching `pgquant_sam
   SELECT pgquant_risk_parity_optimize(cov_matrix)
   FROM pgquant_ewma_cov_matrix('SELECT symbol, date, ret FROM my_rets', 0.94);
   ```
+
+### `pgquant_rolling_cov_matrix(query TEXT, window INTEGER)`
+
+Computes rolling sample covariance matrices across successive windows of aligned asset returns. Each matrix uses the sample covariance convention with denominator `window - 1`.
+
+- **Arguments:**
+  - `query`: A SQL query returning exactly three columns: `(symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC)`.
+  - `window`: Number of consecutive common observation dates. Must be at least 2.
+- **Returns:** `(date DATE, symbols TEXT[], cov_matrix DOUBLE PRECISION[])`.
+  - `date`: Last observation date of the window.
+  - `symbols`: Assets in deterministic sorted order.
+  - `cov_matrix`: Covariance matrix flattened in row-major order.
+- **Alias:** `pgq_rolling_cov_matrix`.
+
+#### Date alignment and validation
+
+- Only dates containing observations for every queried symbol are included.
+- Windows use common observation dates rather than calendar days.
+- Non-empty input requires at least two distinct symbols.
+- Empty input or fewer common dates than the window produces no rows.
+- Duplicate symbol/date observations and non-finite returns raise PostgreSQL errors.
+
+#### Computational approach
+
+The implementation combines centered statistical summaries of overlapping windows without subtractive covariance updates.
+
+For T aligned observations, N assets and window size W, the cached computation has amortized time complexity O(T N²) and uses O(W N²) summary storage.
+
+When estimated summary-cache storage exceeds 16 MiB, the implementation falls back to recomputing sample covariance for each window, with time complexity O(T W N²).
+
+The cache threshold is not a total process-memory limit. The aligned input and output matrices also require memory.
+
+Non-finite intermediate results trigger scaled recomputation. If the final covariance remains non-finite, the function raises an error.
+
+#### Example
+
+```sql
+SELECT date, symbols, cov_matrix
+FROM pgquant_rolling_cov_matrix(
+    'SELECT symbol, date, ret FROM my_rets',
+    60
+)
+ORDER BY date;
+```
+
+The resulting matrices can also be supplied to portfolio optimization functions:
+
+```sql
+SELECT
+    date,
+    symbols,
+    pgquant_risk_parity_optimize(cov_matrix) AS weights
+FROM pgquant_rolling_cov_matrix(
+    'SELECT symbol, date, ret FROM my_rets',
+    60
+)
+ORDER BY date;
+```
 
 ## Constant-correlation shrinkage
 
