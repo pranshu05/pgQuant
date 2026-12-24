@@ -46,6 +46,70 @@ fn mean_and_m2(returns: &[f64]) -> (f64, f64) {
     (mean, m2)
 }
 
+/// Shared validation for the benchmark-relative ratios: nonempty, equal-length
+/// finite arrays of at least two observations, and a positive annualization
+/// factor.
+fn validate_tracking_inputs(
+    asset: &[f64],
+    benchmark: &[f64],
+    periods_per_year: i32,
+) -> Result<(), &'static str> {
+    if asset.is_empty() {
+        return Err("Asset returns array cannot be empty");
+    }
+    if benchmark.is_empty() {
+        return Err("Benchmark returns array cannot be empty");
+    }
+    if asset.len() != benchmark.len() {
+        return Err("Asset and benchmark return arrays must have the same length");
+    }
+    if asset.len() < 2 {
+        return Err("Asset and benchmark return arrays must contain at least 2 observations");
+    }
+    if asset.iter().any(|&r| r.is_nan() || r.is_infinite()) {
+        return Err("Asset returns array cannot contain NaN or infinite values");
+    }
+    if benchmark.iter().any(|&r| r.is_nan() || r.is_infinite()) {
+        return Err("Benchmark returns array cannot contain NaN or infinite values");
+    }
+    if periods_per_year <= 0 {
+        return Err("Periods per year must be a positive integer");
+    }
+    Ok(())
+}
+
+/// Mean and Welford sum of squared deviations of the paired excess returns
+/// `asset - benchmark`.
+fn excess_mean_and_m2(asset: &[f64], benchmark: &[f64]) -> (f64, f64) {
+    let mut mean = 0.0;
+    let mut m2 = 0.0;
+    for (index, (&a, &b)) in asset.iter().zip(benchmark.iter()).enumerate() {
+        let value = a - b;
+        let count = (index + 1) as f64;
+        let delta = value - mean;
+        mean += delta / count;
+        let delta_after = value - mean;
+        m2 += delta * delta_after;
+    }
+    (mean, m2)
+}
+
+/// Detects a constant excess series even when subtracting independently
+/// rounded inputs leaves a few ulps of variation (for example, `0.03 - 0.02`
+/// and `0.04 - 0.03` differ by one ulp in binary floating point). The
+/// tolerance is bounded by the rounding error of the input subtraction.
+fn excess_is_constant(asset: &[f64], benchmark: &[f64]) -> bool {
+    let Some((&first_a, &first_b)) = asset.iter().zip(benchmark.iter()).next() else {
+        return true;
+    };
+    let first = first_a - first_b;
+    asset.iter().zip(benchmark.iter()).all(|(&a, &b)| {
+        let excess = a - b;
+        let tolerance = 4.0 * f64::EPSILON * (a.abs() + b.abs() + excess.abs());
+        (excess - first).abs() <= tolerance
+    })
+}
+
 /// Standalone mathematical computation for the annualized Sharpe ratio.
 /// `(mean(r) - risk_free) / stddev_samp(r) * sqrt(periods_per_year)`.
 ///
@@ -183,6 +247,77 @@ pub fn compute_calmar(returns: &[f64], periods_per_year: i32) -> Result<f64, &'s
 #[pg_extern]
 pub fn pgquant_calmar(returns: Vec<f64>, periods_per_year: i32) -> f64 {
     compute_calmar(&returns, periods_per_year).unwrap_or_else(|e| pgrx::error!("{}", e))
+}
+
+/// Standalone mathematical computation for annualized tracking error:
+/// `stddev_samp(asset - benchmark) * sqrt(periods_per_year)`.
+pub fn compute_tracking_error(
+    asset: &[f64],
+    benchmark: &[f64],
+    periods_per_year: i32,
+) -> Result<f64, &'static str> {
+    validate_tracking_inputs(asset, benchmark, periods_per_year)?;
+
+    let (_, sum_squared_dev) = excess_mean_and_m2(asset, benchmark);
+    let n = asset.len() as f64;
+    let stddev = (sum_squared_dev / (n - 1.0)).sqrt();
+
+    if excess_is_constant(asset, benchmark) || stddev <= 0.0 {
+        return Err("Tracking error is undefined: the excess returns have zero standard deviation");
+    }
+
+    Ok(stddev * (periods_per_year as f64).sqrt())
+}
+
+/// Standalone mathematical computation for the annualized information ratio:
+/// `mean(asset - benchmark) / stddev_samp(asset - benchmark) * sqrt(periods_per_year)`.
+pub fn compute_information_ratio(
+    asset: &[f64],
+    benchmark: &[f64],
+    periods_per_year: i32,
+) -> Result<f64, &'static str> {
+    validate_tracking_inputs(asset, benchmark, periods_per_year)?;
+
+    let (mean_excess, sum_squared_dev) = excess_mean_and_m2(asset, benchmark);
+    let n = asset.len() as f64;
+    let stddev = (sum_squared_dev / (n - 1.0)).sqrt();
+
+    if excess_is_constant(asset, benchmark) || stddev <= 0.0 {
+        return Err(
+            "Information ratio is undefined: the excess returns have zero standard deviation",
+        );
+    }
+
+    Ok(mean_excess / stddev * (periods_per_year as f64).sqrt())
+}
+
+/// Computes the annualized tracking error of an asset's return series against
+/// a benchmark: `stddev_samp(asset - benchmark) * sqrt(periods_per_year)`.
+/// The arrays must be aligned one-to-one by date, have the same length and
+/// contain at least two finite observations.
+#[pg_extern]
+pub fn pgquant_tracking_error(
+    asset_returns: Vec<f64>,
+    benchmark_returns: Vec<f64>,
+    periods_per_year: default!(i32, 252),
+) -> f64 {
+    compute_tracking_error(&asset_returns, &benchmark_returns, periods_per_year)
+        .unwrap_or_else(|e| pgrx::error!("{}", e))
+}
+
+/// Computes the annualized information ratio of an asset's return series
+/// against a benchmark:
+/// `mean(asset - benchmark) / stddev_samp(asset - benchmark) * sqrt(periods_per_year)`.
+/// The arrays must be aligned one-to-one by date, have the same length and
+/// contain at least two finite observations.
+#[pg_extern]
+pub fn pgquant_information_ratio(
+    asset_returns: Vec<f64>,
+    benchmark_returns: Vec<f64>,
+    periods_per_year: default!(i32, 252),
+) -> f64 {
+    compute_information_ratio(&asset_returns, &benchmark_returns, periods_per_year)
+        .unwrap_or_else(|e| pgrx::error!("{}", e))
 }
 
 #[cfg(test)]
@@ -353,6 +488,115 @@ mod unit_tests {
         assert!(compute_calmar(&[0.01, 0.02], 0).is_err());
         assert!(compute_calmar(&[0.01, 0.02], -12).is_err());
     }
+
+    // Tracking error / information ratio worked example:
+    //   asset     = [0.03, 0.01, 0.04, 0.02]
+    //   benchmark = [0.02, 0.02, 0.01, 0.00]
+    //   excess    = [0.01, -0.01, 0.03, 0.02], mean = 0.0125
+    //   sum of squared deviations = 8.75e-4
+    //   sample stddev = sqrt(8.75e-4 / 3) = 0.01707825127659933
+    //   tracking error (252) = 0.01707825127659933 * sqrt(252)
+    //                        = 0.2711088342345192
+    //   information ratio (252) = 0.0125 / 0.01707825127659933 * sqrt(252)
+    //                           = 11.618950038622254
+    fn tracking_example() -> (Vec<f64>, Vec<f64>) {
+        (vec![0.03, 0.01, 0.04, 0.02], vec![0.02, 0.02, 0.01, 0.0])
+    }
+
+    #[test]
+    fn test_tracking_error_hand_computed() {
+        let (asset, benchmark) = tracking_example();
+        let te = compute_tracking_error(&asset, &benchmark, 252).unwrap();
+        assert!((te - 0.2711088342345192).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_information_ratio_hand_computed() {
+        let (asset, benchmark) = tracking_example();
+        let ir = compute_information_ratio(&asset, &benchmark, 252).unwrap();
+        assert!((ir - 11.618950038622254).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_relative_ratios_annualization_and_consistency() {
+        let (asset, benchmark) = tracking_example();
+        let sample_stddev = 0.01707825127659933;
+        let mean_excess = 0.0125;
+
+        for ppy in [1, 12, 252] {
+            let te = compute_tracking_error(&asset, &benchmark, ppy).unwrap();
+            assert!((te - sample_stddev * (ppy as f64).sqrt()).abs() < 1e-12);
+
+            let ir = compute_information_ratio(&asset, &benchmark, ppy).unwrap();
+            assert!((ir - mean_excess / sample_stddev * (ppy as f64).sqrt()).abs() < 1e-12);
+            // information_ratio = mean(excess) * periods_per_year / tracking_error
+            assert!((ir - mean_excess * ppy as f64 / te).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn test_relative_ratios_constant_excess_errors() {
+        let asset = [0.02, 0.02, 0.02];
+        let benchmark = [0.01, 0.01, 0.01];
+
+        assert_eq!(
+            compute_tracking_error(&asset, &benchmark, 252).unwrap_err(),
+            "Tracking error is undefined: the excess returns have zero standard deviation"
+        );
+        assert_eq!(
+            compute_information_ratio(&asset, &benchmark, 252).unwrap_err(),
+            "Information ratio is undefined: the excess returns have zero standard deviation"
+        );
+        // Identical series also have zero tracking error.
+        assert!(compute_tracking_error(&asset, &asset, 252).is_err());
+        assert!(compute_information_ratio(&asset, &asset, 252).is_err());
+
+        // Mathematically constant excess built from rounded decimals still
+        // has zero dispersion despite ulp-level subtraction noise.
+        let varying_asset = [0.02, 0.03, 0.04];
+        let varying_benchmark = [0.01, 0.02, 0.03];
+        assert!(compute_tracking_error(&varying_asset, &varying_benchmark, 252).is_err());
+        assert!(compute_information_ratio(&varying_asset, &varying_benchmark, 252).is_err());
+    }
+
+    #[test]
+    fn test_relative_ratios_validation() {
+        let asset = [0.03, 0.01, 0.04, 0.02];
+        let benchmark = [0.02, 0.02, 0.01, 0.0];
+
+        assert_eq!(
+            compute_tracking_error(&[], &benchmark, 252).unwrap_err(),
+            "Asset returns array cannot be empty"
+        );
+        assert_eq!(
+            compute_tracking_error(&asset, &[], 252).unwrap_err(),
+            "Benchmark returns array cannot be empty"
+        );
+        assert_eq!(
+            compute_information_ratio(&asset, &benchmark[..3], 252).unwrap_err(),
+            "Asset and benchmark return arrays must have the same length"
+        );
+        assert_eq!(
+            compute_tracking_error(&[0.01], &[0.01], 252).unwrap_err(),
+            "Asset and benchmark return arrays must contain at least 2 observations"
+        );
+        assert_eq!(
+            compute_tracking_error(&[f64::NAN, 0.01, 0.02, 0.03], &benchmark, 252).unwrap_err(),
+            "Asset returns array cannot contain NaN or infinite values"
+        );
+        assert_eq!(
+            compute_information_ratio(&asset, &[0.01, f64::INFINITY, 0.0, 0.0], 252).unwrap_err(),
+            "Benchmark returns array cannot contain NaN or infinite values"
+        );
+        assert_eq!(
+            compute_tracking_error(&asset, &benchmark, 0).unwrap_err(),
+            "Periods per year must be a positive integer"
+        );
+        assert_eq!(
+            compute_information_ratio(&asset, &benchmark, -12).unwrap_err(),
+            "Periods per year must be a positive integer"
+        );
+    }
 }
 
 #[cfg(feature = "pg_test")]
@@ -419,5 +663,73 @@ mod tests {
     )]
     fn test_pg_quant_calmar_overflow_errors() {
         pgquant_calmar(vec![20.0, 20.0, 20.0, 20.0], 252);
+    }
+
+    #[pg_test]
+    fn test_pg_tracking_error_and_information_ratio() {
+        let asset = vec![0.03, 0.01, 0.04, 0.02];
+        let benchmark = vec![0.02, 0.02, 0.01, 0.0];
+
+        let te = pgquant_tracking_error(asset.clone(), benchmark.clone(), 252);
+        assert!((te - 0.2711088342345192).abs() < 1e-12);
+
+        let ir = pgquant_information_ratio(asset, benchmark, 252);
+        assert!((ir - 11.618950038622254).abs() < 1e-12);
+    }
+
+    #[pg_test]
+    fn test_pg_tracking_error_information_ratio_defaults() {
+        let te_default: f64 = Spi::get_one::<f64>(
+            "SELECT pgquant_tracking_error(
+                ARRAY[0.03, 0.01, 0.04, 0.02]::DOUBLE PRECISION[],
+                ARRAY[0.02, 0.02, 0.01, 0.00]::DOUBLE PRECISION[])",
+        )
+        .unwrap()
+        .unwrap();
+        let te_explicit: f64 = Spi::get_one::<f64>(
+            "SELECT pgquant_tracking_error(
+                ARRAY[0.03, 0.01, 0.04, 0.02]::DOUBLE PRECISION[],
+                ARRAY[0.02, 0.02, 0.01, 0.00]::DOUBLE PRECISION[],
+                252)",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(te_default, te_explicit);
+
+        let ir_default: f64 = Spi::get_one::<f64>(
+            "SELECT pgquant_information_ratio(
+                ARRAY[0.03, 0.01, 0.04, 0.02]::DOUBLE PRECISION[],
+                ARRAY[0.02, 0.02, 0.01, 0.00]::DOUBLE PRECISION[])",
+        )
+        .unwrap()
+        .unwrap();
+        let ir_explicit: f64 = Spi::get_one::<f64>(
+            "SELECT pgquant_information_ratio(
+                ARRAY[0.03, 0.01, 0.04, 0.02]::DOUBLE PRECISION[],
+                ARRAY[0.02, 0.02, 0.01, 0.00]::DOUBLE PRECISION[],
+                252)",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(ir_default, ir_explicit);
+    }
+
+    #[pg_test(
+        error = "Tracking error is undefined: the excess returns have zero standard deviation"
+    )]
+    fn test_pg_tracking_error_constant_excess_errors() {
+        pgquant_tracking_error(vec![0.02, 0.02, 0.02], vec![0.01, 0.01, 0.01], 252);
+    }
+
+    #[pg_test(
+        error = "Information ratio is undefined: the excess returns have zero standard deviation"
+    )]
+    fn test_pg_information_ratio_constant_excess_errors() {
+        pgquant_information_ratio(vec![0.02, 0.02, 0.02], vec![0.01, 0.01, 0.01], 252);
+    }
+
+    #[pg_test(error = "Asset and benchmark return arrays must have the same length")]
+    fn test_pg_tracking_error_length_mismatch_errors() {
+        pgquant_tracking_error(vec![0.03, 0.01, 0.04], vec![0.02, 0.02], 252);
     }
 }

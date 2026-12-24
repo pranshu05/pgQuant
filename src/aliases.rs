@@ -123,6 +123,30 @@ pub fn pgq_calmar(returns: Vec<f64>, periods_per_year: i32) -> f64 {
     crate::risk::ratios::pgquant_calmar(returns, periods_per_year)
 }
 
+/// `pgq_` alias for [`crate::risk::ratios::pgquant_tracking_error`].
+#[pg_extern]
+pub fn pgq_tracking_error(
+    asset_returns: Vec<f64>,
+    benchmark_returns: Vec<f64>,
+    periods_per_year: default!(i32, 252),
+) -> f64 {
+    crate::risk::ratios::pgquant_tracking_error(asset_returns, benchmark_returns, periods_per_year)
+}
+
+/// `pgq_` alias for [`crate::risk::ratios::pgquant_information_ratio`].
+#[pg_extern]
+pub fn pgq_information_ratio(
+    asset_returns: Vec<f64>,
+    benchmark_returns: Vec<f64>,
+    periods_per_year: default!(i32, 252),
+) -> f64 {
+    crate::risk::ratios::pgquant_information_ratio(
+        asset_returns,
+        benchmark_returns,
+        periods_per_year,
+    )
+}
+
 /// `pgq_` alias for [`crate::risk::var_es::pgquant_var_historical`].
 #[pg_extern]
 pub fn pgq_var_historical(returns: Vec<f64>, confidence: f64) -> f64 {
@@ -858,6 +882,34 @@ mod tests {
                 .unwrap()
                 .unwrap();
         assert_eq!(sharpe, sharpe_alias);
+
+        let tracking_error: f64 = Spi::get_one::<f64>(
+            "SELECT pgquant_tracking_error(
+                ARRAY[0.03,0.01,0.04,0.02], ARRAY[0.02,0.02,0.01,0.00])",
+        )
+        .unwrap()
+        .unwrap();
+        let tracking_error_alias: f64 = Spi::get_one::<f64>(
+            "SELECT pgq_tracking_error(
+                ARRAY[0.03,0.01,0.04,0.02], ARRAY[0.02,0.02,0.01,0.00])",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(tracking_error, tracking_error_alias);
+
+        let information_ratio: f64 = Spi::get_one::<f64>(
+            "SELECT pgquant_information_ratio(
+                ARRAY[0.03,0.01,0.04,0.02], ARRAY[0.02,0.02,0.01,0.00])",
+        )
+        .unwrap()
+        .unwrap();
+        let information_ratio_alias: f64 = Spi::get_one::<f64>(
+            "SELECT pgq_information_ratio(
+                ARRAY[0.03,0.01,0.04,0.02], ARRAY[0.02,0.02,0.01,0.00])",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(information_ratio, information_ratio_alias);
 
         let var: f64 = Spi::get_one::<f64>(
             "SELECT pgquant_var_historical(ARRAY[0.02,-0.01,0.03,0.0,-0.02], 0.95)",
