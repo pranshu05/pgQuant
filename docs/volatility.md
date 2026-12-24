@@ -5,12 +5,16 @@
 ## Rolling Volatility
 
 ### `pgquant_rolling_vol(query TEXT, window INTEGER DEFAULT 50)`
-Computes the rolling sample standard deviation of a return series. It utilizes an incremental algorithm over a specified rolling window.
+Computes the rolling sample standard deviation of a return series using mergeable centered statistical summaries.
 - **Arguments:**
   - `query`: A SQL query returning `(symbol TEXT, date DATE, return_value DOUBLE PRECISION or NUMERIC)`. This uses the `pgQuant` data access convention.
   - `window`: The lookback window size (in periods/days). Default is 50.
 - **Returns:** `SETOF (symbol TEXT, date DATE, vol DOUBLE PRECISION)`
 - **Note:** Incomplete windows at the start of a symbol's time series will not emit rows (similar to Pandas' default `NaN` handling for rolling standard deviation).
+- **Algorithm:** Uses a two-stack rolling queue with centered statistical summaries, avoiding subtractive variance updates and periodic full-window recomputation.
+- **Complexity:** O(T) amortized computation time for T observations and O(window) working storage, excluding input fetching, sorting, and output storage.
+- **Numerical stability:** Centered summaries reduce cancellation when observations have large absolute values but small variations.
+- **Trade-offs:** The cached summaries require additional memory and may increase computational overhead for small windows. Extremely large or small values can still cause intermediate overflow or underflow.
 - **Example:**
   ```sql
   SELECT * FROM pgquant_rolling_vol(

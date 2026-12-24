@@ -1,6 +1,5 @@
 use crate::spi_helpers::fetch_timeseries;
 use pgrx::prelude::*;
-use std::collections::VecDeque;
 
 /// Running Welford accumulator for incremental mean and sample variance computation.
 #[derive(Debug, Clone, Default)]
@@ -36,75 +35,162 @@ impl WelfordAccumulator {
     }
 }
 
-/// Computes rolling volatility over a slice of f64 values using sliding Welford
-/// with recalculation every 500 steps or when significant floating-point
-/// cancellation is detected.
+/// Cached centered moments for one stack prefix.
+#[derive(Debug, Clone, Copy)]
+struct MomentEntry {
+    value: f64,
+    mean_offset: f64,
+    m2: f64,
+}
+
+/// A stack whose entries cache the aggregate of all preceding entries.
+/// Means are represented relative to the first observation in the stack.
+#[derive(Default)]
+struct MomentStack {
+    entries: Vec<MomentEntry>,
+}
+
+impl MomentStack {
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn push(&mut self, value: f64) {
+        let entry = match self.entries.last() {
+            Some(previous) => {
+                let n = self.entries.len() as f64 + 1.0;
+                let inverse_n = 1.0 / n;
+                let origin = self.entries[0].value;
+                let delta = (value - origin) - previous.mean_offset;
+
+                MomentEntry {
+                    value,
+                    mean_offset: previous.mean_offset + delta * inverse_n,
+                    m2: previous.m2 + delta * (delta * (1.0 - inverse_n)),
+                }
+            }
+            None => MomentEntry {
+                value,
+                mean_offset: 0.0,
+                m2: 0.0,
+            },
+        };
+
+        self.entries.push(entry);
+    }
+
+    fn pop(&mut self) -> Option<f64> {
+        self.entries.pop().map(|entry| entry.value)
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+/// Two-stack queue of mergeable centered moments.
+///
+/// Each observation is pushed, transferred at most once, and removed.
+/// Consequently, a complete series takes O(T) time and O(window) storage.
+struct RollingVolatility {
+    window: usize,
+    inverse_window: f64,
+    inverse_dof: f64,
+    front: MomentStack,
+    back: MomentStack,
+}
+
+impl RollingVolatility {
+    fn new(window: usize) -> Self {
+        Self {
+            window,
+            inverse_window: 1.0 / window as f64,
+            inverse_dof: 1.0 / (window as f64 - 1.0),
+            front: MomentStack::default(),
+            back: MomentStack::default(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.front.len() + self.back.len()
+    }
+
+    fn clear(&mut self) {
+        self.front.clear();
+        self.back.clear();
+    }
+
+    fn pop_oldest(&mut self) {
+        if self.front.is_empty() {
+            self.front.entries.reserve(self.back.len());
+
+            while let Some(value) = self.back.pop() {
+                self.front.push(value);
+            }
+        }
+
+        self.front.pop();
+    }
+
+    fn push(&mut self, value: f64) -> Option<f64> {
+        let len = self.len();
+
+        if len == self.window {
+            self.pop_oldest();
+        }
+
+        self.back.push(value);
+
+        if len >= self.window - 1 {
+            Some(self.std_dev())
+        } else {
+            None
+        }
+    }
+
+    fn std_dev(&self) -> f64 {
+        let m2 = match (self.front.entries.last(), self.back.entries.last()) {
+            (Some(front), Some(back)) => {
+                let n_front = self.front.len() as f64;
+                let n_back = self.back.len() as f64;
+
+                let delta = (self.back.entries[0].value - self.front.entries[0].value)
+                    + (back.mean_offset - front.mean_offset);
+
+                let weight = n_front * (n_back * self.inverse_window);
+
+                front.m2 + back.m2 + delta * (delta * weight)
+            }
+            (Some(entry), None) | (None, Some(entry)) => entry.m2,
+            (None, None) => 0.0,
+        };
+
+        (m2 * self.inverse_dof).sqrt()
+    }
+}
+
+/// Computes rolling sample volatility using mergeable centered moments.
+///
+/// Runs in O(T) total time with O(window) working storage, without
+/// subtractive variance updates or periodic full-window recomputation.
+///
+/// Returns an empty vector if the window is less than two or exceeds
+/// the number of observations.
 pub fn compute_rolling_vol_series(values: &[f64], window: usize) -> Vec<f64> {
     if window <= 1 || values.len() < window {
         return Vec::new();
     }
 
     let mut results = Vec::with_capacity(values.len() - window + 1);
-    let mut window_vals: VecDeque<f64> = VecDeque::with_capacity(window);
-    let mut mean = 0.0;
-    let mut m2 = 0.0;
-    let mut steps_since_recalc: usize = 0;
+    let mut rolling = RollingVolatility::new(window);
 
-    for &val in values {
-        if window_vals.len() < window {
-            window_vals.push_back(val);
-            let old_mean = mean;
-            mean += (val - old_mean) / window_vals.len() as f64;
-            m2 += (val - old_mean) * (val - mean);
-
-            if window_vals.len() == window {
-                if m2 < 0.0 {
-                    m2 = 0.0;
-                }
-                let variance = m2 / (window as f64 - 1.0);
-                results.push(variance.sqrt());
-            }
-        } else {
-            let x_old = window_vals.pop_front().unwrap_or(0.0);
-            let x_new = val;
-            window_vals.push_back(val);
-
-            let old_mean = mean;
-            let old_m2 = m2;
-
-            mean += (x_new - x_old) / window as f64;
-
-            let added = (x_new - old_mean) * (x_new - mean);
-            let removed = (x_old - old_mean) * (x_old - mean);
-
-            m2 += added - removed;
-
-            // Detect significant floating-point cancellation.
-            let scale = old_m2.abs() + added.abs() + removed.abs();
-            let cancellation = m2 < 0.0 || (scale > 0.0 && m2 <= f64::EPSILON.sqrt() * scale);
-
-            steps_since_recalc += 1;
-
-            if steps_since_recalc >= 500 || cancellation {
-                // Recalculate to correct floating-point drift or cancellation.
-                let n_w = window_vals.len() as f64;
-                let exact_mean = window_vals.iter().sum::<f64>() / n_w;
-                let mut exact_m2 = 0.0;
-                for &x in &window_vals {
-                    let diff = x - exact_mean;
-                    exact_m2 += diff * diff;
-                }
-                mean = exact_mean;
-                m2 = exact_m2;
-                steps_since_recalc = 0;
-            }
-
-            if m2 < 0.0 {
-                m2 = 0.0;
-            }
-
-            let variance = m2 / (window as f64 - 1.0);
-            results.push(variance.sqrt());
+    for &value in values {
+        if let Some(vol) = rolling.push(value) {
+            results.push(vol);
         }
     }
 
@@ -137,10 +223,7 @@ pub fn pgquant_rolling_vol(
 
     let mut results = Vec::new();
     let mut current_symbol = String::new();
-    let mut window_vals: VecDeque<f64> = VecDeque::new();
-    let mut mean = 0.0;
-    let mut m2 = 0.0;
-    let mut steps_since_recalc: usize = 0;
+    let mut rolling = RollingVolatility::new(window as usize);
 
     for (sym, date, val) in timeseries {
         pgrx::check_for_interrupts!();
@@ -151,69 +234,10 @@ pub fn pgquant_rolling_vol(
 
         if sym != current_symbol {
             current_symbol = sym.clone();
-            window_vals.clear();
-            mean = 0.0;
-            m2 = 0.0;
-            steps_since_recalc = 0;
+            rolling.clear();
         }
 
-        if window_vals.len() < window as usize {
-            window_vals.push_back(val);
-            let old_mean = mean;
-            mean += (val - old_mean) / window_vals.len() as f64;
-            m2 += (val - old_mean) * (val - mean);
-
-            if window_vals.len() == window as usize {
-                if m2 < 0.0 {
-                    m2 = 0.0;
-                }
-                let n = window as f64;
-                let variance = m2 / (n - 1.0);
-                let vol = variance.sqrt();
-                results.push((sym, date, vol));
-            }
-        } else {
-            let x_old = window_vals.pop_front().unwrap_or(0.0);
-            let x_new = val;
-            window_vals.push_back(val);
-
-            let old_mean = mean;
-            let old_m2 = m2;
-
-            mean += (x_new - x_old) / window as f64;
-
-            let added = (x_new - old_mean) * (x_new - mean);
-            let removed = (x_old - old_mean) * (x_old - mean);
-
-            m2 += added - removed;
-
-            // Detect significant floating-point cancellation.
-            let scale = old_m2.abs() + added.abs() + removed.abs();
-            let cancellation = m2 < 0.0 || (scale > 0.0 && m2 <= f64::EPSILON.sqrt() * scale);
-
-            steps_since_recalc += 1;
-
-            if steps_since_recalc >= 500 || cancellation {
-                // Recalculate to correct floating-point drift or cancellation.
-                let n_w = window_vals.len() as f64;
-                let exact_mean = window_vals.iter().sum::<f64>() / n_w;
-                let mut exact_m2 = 0.0;
-                for &x in &window_vals {
-                    let diff = x - exact_mean;
-                    exact_m2 += diff * diff;
-                }
-                mean = exact_mean;
-                m2 = exact_m2;
-                steps_since_recalc = 0;
-            }
-
-            if m2 < 0.0 {
-                m2 = 0.0;
-            }
-
-            let n = window as f64;
-            let variance = m2 / (n - 1.0);
-            let vol = variance.sqrt();
+        if let Some(vol) = rolling.push(val) {
             results.push((sym, date, vol));
         }
     }
@@ -225,6 +249,101 @@ pub fn pgquant_rolling_vol(
 #[pg_schema]
 mod tests {
     use pgrx::prelude::*;
+
+    #[pg_test]
+    fn test_pgquant_rolling_vol_translated_multi_symbol() {
+        let query = r#"
+            WITH actual AS (
+                SELECT * FROM pgquant_rolling_vol($$
+                    SELECT * FROM (VALUES
+                        ('B', DATE '2026-01-04', 6.0::float8),
+                        ('A', DATE '2026-01-04', 1000000000000.000244140625::float8),
+                        ('A', DATE '2026-01-01', 1000000000002.0::float8),
+                        ('C', DATE '2026-01-02', 5.0::float8),
+                        ('B', DATE '2026-01-02', 2.0::float8),
+                        ('A', DATE '2026-01-03', 1000000000000.0::float8),
+                        ('B', DATE '2026-01-01', 0.0::float8),
+                        ('C', DATE '2026-01-01', 3.0::float8),
+                        ('A', DATE '2026-01-02', 1000000000000.0::float8),
+                        ('B', DATE '2026-01-03', 4.0::float8)
+                    ) AS t(symbol, date, ret)
+                $$, 3)
+            ), expected(symbol, date, vol) AS (
+                VALUES
+                    ('A', DATE '2026-01-03',
+                         2.0::float8 / sqrt(3.0::float8)),
+                    ('A', DATE '2026-01-04',
+                         0.000244140625::float8 / sqrt(3.0::float8)),
+                    ('B', DATE '2026-01-03', 2.0::float8),
+                    ('B', DATE '2026-01-04', 2.0::float8)
+            )
+            SELECT
+                (SELECT COUNT(*) FROM actual) = 4
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM actual a
+                    FULL JOIN expected e USING (symbol, date)
+                    WHERE a.symbol IS NULL
+                       OR e.symbol IS NULL
+                       OR NOT COALESCE(
+                           abs(a.vol - e.vol) <= e.vol * 1e-12,
+                           false
+                       )
+                )
+        "#;
+
+        assert_eq!(Spi::get_one::<bool>(query).unwrap(), Some(true));
+    }
+
+    #[pg_test]
+    fn test_pgquant_rolling_vol_default_window_alias() {
+        let query = r#"
+            WITH actual AS (
+                SELECT * FROM pgquant_rolling_vol($$
+                    SELECT 'A'::text AS symbol,
+                           DATE '2026-01-01' + i AS date,
+                           0.01::float8 AS ret
+                    FROM generate_series(0, 50) AS t(i)
+                $$)
+            ), aliased AS (
+                SELECT * FROM pgq_rolling_vol($$
+                    SELECT 'A'::text AS symbol,
+                           DATE '2026-01-01' + i AS date,
+                           0.01::float8 AS ret
+                    FROM generate_series(0, 50) AS t(i)
+                $$, 50)
+            )
+            SELECT
+                (SELECT COUNT(*) FROM actual) = 2
+                AND (SELECT MIN(date) FROM actual) = DATE '2026-02-19'
+                AND (SELECT MAX(date) FROM actual) = DATE '2026-02-20'
+                AND (SELECT bool_and(vol = 0.0) FROM actual)
+                AND NOT EXISTS (
+                    SELECT * FROM actual
+                    EXCEPT ALL
+                    SELECT * FROM aliased
+                )
+                AND NOT EXISTS (
+                    SELECT * FROM aliased
+                    EXCEPT ALL
+                    SELECT * FROM actual
+                )
+        "#;
+
+        assert_eq!(Spi::get_one::<bool>(query).unwrap(), Some(true));
+    }
+
+    #[pg_test(error = "Window size must be greater than 1")]
+    fn test_pgquant_rolling_vol_invalid_window() {
+        Spi::run(
+            "SELECT * FROM pgquant_rolling_vol(
+                'SELECT ''A''::text, CURRENT_DATE, 0.01::float8',
+                1
+            );",
+        )
+        .unwrap();
+    }
+
     #[pg_test(error = "pgquant_rolling_vol: Returns must contain only finite values.")]
     fn test_rolling_vol_nan_return() {
         Spi::run(
@@ -340,6 +459,63 @@ mod tests {
 
 #[cfg(test)]
 mod unit_tests {
+
+    #[test]
+    fn test_rolling_vol_translated_cancellation() {
+        let origin = 1e12;
+        let delta = 0.000244140625;
+
+        let values = [origin + 2.0, origin, origin, origin + delta];
+
+        let result = super::compute_rolling_vol_series(&values, 3);
+
+        let expected = delta / 3.0_f64.sqrt();
+
+        assert_eq!(result.len(), 2);
+
+        assert!(
+            (result[1] - expected).abs() <= expected * 1e-12,
+            "Expected {}, got {}",
+            expected,
+            result[1]
+        );
+    }
+
+    #[test]
+    fn test_rolling_vol_translated_low_variance() {
+        let origin = 1e12;
+        let step = 0.000244140625;
+
+        let ticks: Vec<u64> = (0..1200).map(|i| i % 7).collect();
+
+        let values: Vec<f64> = ticks.iter().map(|&x| origin + x as f64 * step).collect();
+
+        for window in [7usize, 20, 100, 500] {
+            let result = super::compute_rolling_vol_series(&values, window);
+
+            assert_eq!(result.len(), values.len() - window + 1);
+
+            for (i, slice) in ticks.windows(window).enumerate() {
+                let n = window as u64;
+                let sum: u64 = slice.iter().sum();
+                let sum_sq: u64 = slice.iter().map(|&x| x * x).sum();
+
+                let numerator = n * sum_sq - sum * sum;
+
+                let expected = step * (numerator as f64 / (n * (n - 1)) as f64).sqrt();
+
+                assert!(
+                    (result[i] - expected).abs() <= expected * 1e-12,
+                    "Window {}, index {}: expected {}, got {}",
+                    window,
+                    i,
+                    expected,
+                    result[i]
+                );
+            }
+        }
+    }
+
     use super::*;
     #[test]
     fn test_rolling_vol_cancellation() {
