@@ -14,31 +14,24 @@ pub fn validate_returns(returns: &[f64]) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Running state for maximum drawdown: wealth index, running peak and worst drawdown.
-///
-/// Kept free of Postgres calls so the pure math can be unit tested; callers step
-/// it one return at a time and can check for interrupts between steps.
+/// Running state for maximum drawdown, tracked as a log ratio to the running peak.
 pub struct DrawdownTracker {
-    wealth: f64,
-    peak: f64,
+    log_ratio: f64,
     max_dd: f64,
 }
 
 impl DrawdownTracker {
     pub fn new() -> Self {
         Self {
-            wealth: 1.0,
-            peak: 1.0,
+            log_ratio: 0.0,
             max_dd: 0.0,
         }
     }
 
     pub fn update(&mut self, r: f64) {
-        self.wealth *= 1.0 + r;
-        if self.wealth > self.peak {
-            self.peak = self.wealth;
-        }
-        let dd = 1.0 - self.wealth / self.peak;
+        self.log_ratio = (self.log_ratio + r.ln_1p()).min(0.0);
+        let dd = -self.log_ratio.exp_m1();
+
         if dd > self.max_dd {
             self.max_dd = dd;
         }
@@ -114,6 +107,16 @@ mod unit_tests {
     fn test_max_drawdown_total_loss() {
         assert_eq!(compute_max_drawdown(&[-1.0, 0.5]).unwrap(), 1.0);
     }
+    #[test]
+    fn test_max_drawdown_large_wealth_does_not_overflow() {
+    let drawdown = compute_max_drawdown(&[1e200, 1e200, -0.5]).unwrap();
+    assert!((drawdown - 0.5).abs() < 1e-12);
+    }
+        #[test]
+    fn test_max_drawdown_preserves_tiny_drop_after_large_gain() {
+        let drawdown = compute_max_drawdown(&[1e200, -1e-15]).unwrap();
+        assert!((drawdown - 1e-15).abs() < 1e-20);
+    }
 
     #[test]
     fn test_max_drawdown_validation() {
@@ -143,6 +146,12 @@ mod tests {
     #[pg_test]
     fn test_pg_max_drawdown_single_return() {
         assert!((pgquant_max_drawdown(vec![-0.15]) - 0.15).abs() < 1e-12);
+    }
+    
+    #[pg_test]
+    fn test_pg_max_drawdown_large_wealth_does_not_overflow() {
+    let drawdown = pgquant_max_drawdown(vec![1e200, 1e200, -0.5]);
+    assert!((drawdown - 0.5).abs() < 1e-12);
     }
 
     #[pg_test(error = "Returns array cannot be empty")]
