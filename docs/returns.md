@@ -105,7 +105,7 @@ A `total_simple` of `0.0213` means the price ended 2.13% above where it started.
 - **Returns:** `DOUBLE PRECISION`, the sum of the array. An empty array returns `0.0`.
 - **Example:**
   ```sql
-  SELECT pgquant_cumulative_log_return(ARRAY[0.048790, -0.051293]);  -- -0.002503
+  SELECT pgquant_cumulative_log_return(ARRAY[0.048790, -0.051293]::double precision[]);  -- -0.002503
   ```
 
 ## Annualizing
