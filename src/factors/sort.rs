@@ -47,10 +47,11 @@ pub fn pgquant_portfolio_sort(
     let mut results = Vec::with_capacity(data_len);
 
     for (date, mut records) in grouped_by_date {
-        // Sort by characteristic value ascending
+        // Sort by characteristic value ascending, breaking ties by symbol.
         records.sort_by(|a, b| {
             a.1.partial_cmp(&b.1)
                 .expect("characteristic values are finite")
+                .then_with(|| a.0.cmp(&b.0))
         });
         let n = records.len() as f64;
         let effective_buckets = (num_buckets as usize).min(records.len()) as i32;
@@ -212,6 +213,43 @@ mod tests {
             $$, 1);",
         )
         .unwrap();
+    }
+
+    #[pg_test]
+    fn test_portfolio_sort_ties_are_deterministic() {
+        for sql_type in ["double precision", "numeric"] {
+            let query = format!(
+                "SELECT symbol, date, val FROM (VALUES
+                    ('A'::text, DATE '2026-01-01', 10.0::{0}),
+                    ('B', DATE '2026-01-01', 20.0::{0}),
+                    ('C', DATE '2026-01-01', 20.0::{0}),
+                    ('D', DATE '2026-01-01', 30.0::{0})
+                ) AS t(symbol, date, val)",
+                sql_type
+            );
+
+            let mut ascending: Vec<_> =
+                pgquant_portfolio_sort(&format!("{query} ORDER BY symbol ASC"), 2)
+                    .unwrap()
+                    .collect();
+
+            let mut descending: Vec<_> =
+                pgquant_portfolio_sort(&format!("{query} ORDER BY symbol DESC"), 2)
+                    .unwrap()
+                    .collect();
+
+            ascending.sort_by_key(|row| row.0.clone());
+            descending.sort_by_key(|row| row.0.clone());
+
+            assert_eq!(ascending, descending);
+
+            let assignments: Vec<_> = ascending
+                .iter()
+                .map(|row| (row.0.as_str(), row.2))
+                .collect();
+
+            assert_eq!(assignments, vec![("A", 1), ("B", 1), ("C", 2), ("D", 2)]);
+        }
     }
 
     #[pg_test]
