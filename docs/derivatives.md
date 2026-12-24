@@ -181,7 +181,7 @@ Prices an American call or put option with the Cox-Ross-Rubinstein binomial tree
 - **Returns:** the American option price.
 - **Edge cases:**
   - `time = 0` (expiry): intrinsic value — American equals European at expiry.
-  - `volatility = 0`: deterministic discounted intrinsic value (no uncertainty, no early-exercise premium).
+  - `volatility = 0`: the underlying follows the deterministic path `S·e^((r−q)·t)`, and early exercise is still checked along it, so the price is the maximum discounted intrinsic value over `t ∈ [0, time]` and is never below immediate intrinsic value.
   - Extreme volatility making `u`/`d` non-finite raises `Option price overflowed: inputs are too extreme`; inputs so extreme that the risk-neutral probability leaves `[0, 1]` raise a clear error.
 - **Early exercise:** a no-dividend call never exercises early, so its price converges to `pgquant_bs_price` as `steps` grows; puts and dividend-paying calls carry an early-exercise premium.
 - **Example:**

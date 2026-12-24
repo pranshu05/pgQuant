@@ -10,10 +10,12 @@ use super::black_scholes::validate_bs_inputs;
 /// - Backward induction with early exercise at every node:
 ///   `V = max(intrinsic, e^(−r·dt)·(p·V_up + (1−p)·V_down))`
 ///
-/// Edge cases match `compute_bs_price`:
+/// Edge cases:
 /// - `time = 0`: intrinsic value (American equals European at expiry).
-/// - `volatility = 0`: deterministic discounted intrinsic value (no
-///   uncertainty, hence no early-exercise premium).
+/// - `volatility = 0`: the underlying follows the deterministic path
+///   `S(t) = spot · e^((rate − dividend_yield)·t)`. Early exercise is still
+///   checked along that path, so the price is the maximum discounted intrinsic
+///   value over `t ∈ [0, time]` and is never below immediate intrinsic value.
 ///
 /// `steps` must be between 1 and 100000. Inputs that make `u`/`d` non-finite
 /// or the risk-neutral probability fall outside `[0, 1]` are rejected.
@@ -37,9 +39,7 @@ pub fn compute_binomial_american(
         return Err("Number of steps must be at most 100000");
     }
 
-    // At expiry the option is worth its intrinsic value, and with zero
-    // volatility the price is deterministic — in both cases American equals
-    // European, so reuse the closed form.
+    // At expiry the option is worth its intrinsic value.
     if time == 0.0 {
         return Ok(if is_call {
             (spot - strike).max(0.0)
@@ -52,12 +52,39 @@ pub fn compute_binomial_american(
     let df_r = (-rate * time).exp();
 
     if volatility == 0.0 {
-        let deterministic = if is_call {
+        let european = if is_call {
             spot * df_q - strike * df_r
         } else {
             strike * df_r - spot * df_q
         };
-        return Ok(deterministic.max(0.0));
+        let intrinsic = if is_call {
+            (spot - strike).max(0.0)
+        } else {
+            (strike - spot).max(0.0)
+        };
+
+        // With zero volatility the path is deterministic, but early exercise
+        // can still be optimal. Discounted intrinsic value as a function of
+        // exercise time t is maximized at t = 0, t = time, or a stationary
+        // point satisfying
+        // rate·K·e^(−rate·t) = dividend_yield·S·e^(−dividend_yield·t).
+        let mut best = european.max(intrinsic);
+        if rate != 0.0 && dividend_yield != 0.0 && rate != dividend_yield {
+            let ratio = (rate * strike) / (dividend_yield * spot);
+            if ratio > 0.0 {
+                let t_star = ratio.ln() / (rate - dividend_yield);
+                if t_star > 0.0 && t_star < time {
+                    let price_at_t = spot * ((rate - dividend_yield) * t_star).exp();
+                    let intrinsic_at_t = if is_call {
+                        (price_at_t - strike).max(0.0)
+                    } else {
+                        (strike - price_at_t).max(0.0)
+                    };
+                    best = best.max((-rate * t_star).exp() * intrinsic_at_t);
+                }
+            }
+        }
+        return Ok(best);
     }
 
     let dt = time / steps as f64;
@@ -243,6 +270,60 @@ mod unit_tests {
     }
 
     #[test]
+    fn test_zero_volatility_early_exercise_put() {
+        // Deep in-the-money put: immediate exercise is worth 50, more than
+        // holding to expiry (100·e^-0.05 - 50 = 45.12).
+        let price =
+            compute_binomial_american(50.0, 100.0, 1.0, 0.05, 0.0, false, 0.0, 1000).unwrap();
+        assert_eq!(price, 50.0);
+    }
+
+    #[test]
+    fn test_zero_volatility_early_exercise_dividend_call() {
+        // Deep in-the-money call with a dividend yield: immediate exercise is
+        // worth 50, more than the European value 41.47.
+        let price =
+            compute_binomial_american(100.0, 50.0, 1.0, 0.02, 0.0, true, 0.10, 1000).unwrap();
+        assert_eq!(price, 50.0);
+    }
+
+    #[test]
+    fn test_zero_volatility_otm_matches_european() {
+        let call = compute_binomial_american(80.0, 100.0, 1.0, 0.05, 0.0, true, 0.0, 500).unwrap();
+        let call_european = compute_bs_price(80.0, 100.0, 1.0, 0.05, 0.0, true, 0.0).unwrap();
+        assert_eq!(call, call_european);
+        assert_eq!(call, 0.0);
+
+        let put = compute_binomial_american(120.0, 100.0, 1.0, 0.05, 0.0, false, 0.0, 500).unwrap();
+        let put_european = compute_bs_price(120.0, 100.0, 1.0, 0.05, 0.0, false, 0.0).unwrap();
+        assert_eq!(put, put_european);
+        assert_eq!(put, 0.0);
+
+        // In-the-money no-dividend call: waiting beats immediate exercise, so
+        // the zero-volatility price matches the European value.
+        let itm_call =
+            compute_binomial_american(120.0, 100.0, 1.0, 0.05, 0.0, true, 0.0, 500).unwrap();
+        let itm_european = compute_bs_price(120.0, 100.0, 1.0, 0.05, 0.0, true, 0.0).unwrap();
+        assert_eq!(itm_call, itm_european);
+        assert!(itm_call > 20.0);
+    }
+
+    #[test]
+    fn test_zero_volatility_interior_early_exercise() {
+        // With q > r a put can be optimally exercised strictly inside (0, T).
+        let price =
+            compute_binomial_american(100.0, 150.0, 10.0, 0.05, 0.0, false, 0.20, 500).unwrap();
+        let european = compute_bs_price(100.0, 150.0, 10.0, 0.05, 0.0, false, 0.20).unwrap();
+        assert!(
+            price > european,
+            "price = {}, european = {}",
+            price,
+            european
+        );
+        assert!((price - 81.1265383298).abs() < 1e-9, "price = {}", price);
+    }
+
+    #[test]
     fn test_independent_reference_values() {
         // Reference values from an independent Python CRR implementation
         // (1000 steps): locks the tree against silent drift.
@@ -316,6 +397,35 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(american >= european);
+    }
+
+    #[pg_test]
+    fn test_pgquant_binomial_american_zero_vol_sql() {
+        let put: f64 = Spi::get_one::<f64>(
+            "SELECT pgquant_binomial_american(50.0, 100.0, 1.0, 0.05, 0.0, 'put', 0.0, 1000)",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(put, 50.0);
+
+        let call: f64 = Spi::get_one::<f64>(
+            "SELECT pgquant_binomial_american(100.0, 50.0, 1.0, 0.02, 0.0, 'call', 0.10, 1000)",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(call, 50.0);
+
+        let otm: f64 = Spi::get_one::<f64>(
+            "SELECT pgquant_binomial_american(80.0, 100.0, 1.0, 0.05, 0.0, 'call', 0.0, 1000)",
+        )
+        .unwrap()
+        .unwrap();
+        let otm_european: f64 = Spi::get_one::<f64>(
+            "SELECT pgquant_bs_price(80.0, 100.0, 1.0, 0.05, 0.0, 'call', 0.0)",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(otm, otm_european);
     }
 
     #[pg_test]
