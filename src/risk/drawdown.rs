@@ -14,33 +14,35 @@ pub fn validate_returns(returns: &[f64]) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Running state for maximum drawdown: wealth index, running peak and worst drawdown.
+/// Tracks log wealth, its running peak, and the worst drawdown.
 ///
-/// Kept free of Postgres calls so the pure math can be unit tested; callers step
-/// it one return at a time and can check for interrupts between steps.
+/// Log wealth avoids overflow while compounding returns. `exp_m1` keeps
+/// drawdown calculations precise when wealth is close to its peak.
 pub struct DrawdownTracker {
-    wealth: f64,
-    peak: f64,
+    log_wealth: f64,
+    log_peak: f64,
     max_dd: f64,
 }
 
 impl DrawdownTracker {
     pub fn new() -> Self {
         Self {
-            wealth: 1.0,
-            peak: 1.0,
+            log_wealth: 0.0,
+            log_peak: 0.0,
             max_dd: 0.0,
         }
     }
 
     pub fn update(&mut self, r: f64) {
-        self.wealth *= 1.0 + r;
-        if self.wealth > self.peak {
-            self.peak = self.wealth;
+        self.log_wealth += r.ln_1p();
+
+        if self.log_wealth > self.log_peak {
+            self.log_peak = self.log_wealth;
         }
-        let dd = 1.0 - self.wealth / self.peak;
-        if dd > self.max_dd {
-            self.max_dd = dd;
+
+        let drawdown = -(self.log_wealth - self.log_peak).exp_m1();
+        if drawdown > self.max_dd {
+            self.max_dd = drawdown;
         }
     }
 
@@ -114,6 +116,11 @@ mod unit_tests {
     fn test_max_drawdown_total_loss() {
         assert_eq!(compute_max_drawdown(&[-1.0, 0.5]).unwrap(), 1.0);
     }
+    #[test]
+    fn test_max_drawdown_large_wealth_does_not_overflow() {
+    let drawdown = compute_max_drawdown(&[1e200, 1e200, -0.5]).unwrap();
+    assert!((drawdown - 0.5).abs() < 1e-12);
+    }
 
     #[test]
     fn test_max_drawdown_validation() {
@@ -143,6 +150,12 @@ mod tests {
     #[pg_test]
     fn test_pg_max_drawdown_single_return() {
         assert!((pgquant_max_drawdown(vec![-0.15]) - 0.15).abs() < 1e-12);
+    }
+    
+    #[pg_test]
+    fn test_pg_max_drawdown_large_wealth_does_not_overflow() {
+    let drawdown = pgquant_max_drawdown(vec![1e200, 1e200, -0.5]);
+    assert!((drawdown - 0.5).abs() < 1e-12);
     }
 
     #[pg_test(error = "Returns array cannot be empty")]
