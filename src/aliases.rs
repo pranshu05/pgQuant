@@ -105,6 +105,25 @@ pub fn pgq_max_drawdown(returns: Vec<f64>) -> f64 {
     crate::risk::drawdown::pgquant_max_drawdown(returns)
 }
 
+/// `pgq_` alias for [`crate::risk::drawdown::pgquant_drawdown_stats`].
+#[pg_extern]
+#[allow(clippy::type_complexity)]
+pub fn pgq_drawdown_stats(
+    returns: Vec<f64>,
+) -> TableIterator<
+    'static,
+    (
+        name!(max_drawdown, f64),
+        name!(peak_index, Option<i32>),
+        name!(trough_index, Option<i32>),
+        name!(recovery_index, Option<i32>),
+        name!(max_drawdown_duration, i32),
+        name!(time_underwater, f64),
+    ),
+> {
+    crate::risk::drawdown::pgquant_drawdown_stats(returns)
+}
+
 /// `pgq_` alias for [`crate::risk::ratios::pgquant_sharpe`].
 #[pg_extern]
 pub fn pgq_sharpe(returns: Vec<f64>, risk_free: f64, periods_per_year: i32) -> f64 {

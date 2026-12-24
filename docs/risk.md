@@ -297,6 +297,29 @@ Computes the maximum drawdown of a simple-return series. A wealth index is built
   -- ≈ 0.202
   ```
 
+### `pgquant_drawdown_stats(returns DOUBLE PRECISION[])`
+Describes the drawdowns of a simple-return series: how deep the worst one is, where it starts and ends, and how long the path stays below a previous peak. It uses the same wealth index and running peak as `pgquant_max_drawdown`.
+- **Arguments:** same as `pgquant_max_drawdown`.
+- **Returns:** one row. Indices are 1-based positions in `returns`.
+  - `max_drawdown DOUBLE PRECISION`: the same value as `pgquant_max_drawdown`.
+  - `peak_index INTEGER`: the peak before the worst drawdown. It is `0` if that peak is the starting wealth `W_0`, before the first return. If the path stays flat at the peak, it is the last period there.
+  - `trough_index INTEGER`: the lowest point of the worst drawdown. If several are equally deep, the first one counts.
+  - `recovery_index INTEGER`: where the wealth index first regains that peak, or NULL if it never does.
+  - `max_drawdown_duration INTEGER`: the longest peak-to-recovery span in periods, over every drawdown and not just the worst one. A drawdown that never recovers counts up to the end of the series.
+  - `time_underwater DOUBLE PRECISION`: the fraction of periods that end below a previous peak.
+- **No drawdown:** if the path never falls below a previous peak, the three indices are NULL and the other columns are `0`.
+- **Tolerance:** wealth within a relative `1e-12` of the peak counts as recovered, so floating-point rounding cannot decide it. `max_drawdown` is not affected, so a fall smaller than that is reported there with NULL indices.
+- **Errors:** same as `pgquant_max_drawdown`.
+- **Example:**
+  ```sql
+  -- Wealth index: 1.1, 0.88, 0.968, 1.21, 1.089
+  SELECT * FROM pgquant_drawdown_stats(
+      returns => ARRAY[0.10, -0.20, 0.10, 0.25, -0.10]::DOUBLE PRECISION[]
+  );
+  -- max_drawdown ≈ 0.2, peak_index = 1, trough_index = 2, recovery_index = 4,
+  -- max_drawdown_duration = 3, time_underwater = 0.6
+  ```
+
 ## Performance Ratios
 
 Sharpe and Sortino measure how much excess return a series earns per unit of risk, while Calmar relates the annualized return to the maximum drawdown. The first two take `risk_free` **per period** — the same period as the returns, so a daily rate for daily data — and annualize by multiplying the per-period ratio by `sqrt(periods_per_year)`.
