@@ -6,7 +6,11 @@ This module provides tools for mean-variance portfolio optimization, allowing yo
 Calculates the analytical (closed-form) optimal weights for the risky assets in a mean-variance framework without non-negativity (long-only) constraints.
 
 The solution is computed via:
-$$ w = \frac{1}{\lambda} \Sigma^{-1} (\mu - r_f \mathbf{1}) $$
+
+$$
+w = \frac{1}{\lambda} \Sigma^{-1} (\mu - r_f \mathbf{1})
+$$
+
 Where $\lambda$ is risk aversion, $\Sigma$ is the covariance matrix, $\mu$ is the expected returns vector, and $r_f$ is the risk-free rate.
 
 - **Arguments:**

@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+
+{% block announce %}
+  {% if config.extra.version and config.extra.version != "dev" %}
+    <span class="pgq-version">pgQuant v{{ config.extra.version }}</span>
+    <a href="{{ config.repo_url }}/releases/tag/v{{ config.extra.version }}">release notes</a>
+  {% else %}
+    <span class="pgq-version">pgQuant development build</span>
+  {% endif %}
+{% endblock %}
