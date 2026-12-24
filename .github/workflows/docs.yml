@@ -1,0 +1,97 @@
+name: Docs
+
+on:
+    push:
+        branches: ["main"]
+        paths:
+            - "docs/**"
+            - "mkdocs.yml"
+            - "requirements-docs.txt"
+            - "overrides/**"
+            - ".github/workflows/docs.yml"
+    pull_request:
+        paths:
+            - "docs/**"
+            - "mkdocs.yml"
+            - "requirements-docs.txt"
+            - "overrides/**"
+            - ".github/workflows/docs.yml"
+    workflow_dispatch:
+    # Rebuild after a release publishes, so the version banner picks up the new
+    # tag. Tags created by the release workflow do not fire `push` events.
+    workflow_run:
+        workflows: ["Release pgQuant"]
+        types: [completed]
+
+permissions:
+    contents: read
+
+concurrency:
+    group: pages
+    cancel-in-progress: false
+
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v4
+              with:
+                  fetch-depth: 0
+
+            - name: Set up Python
+              uses: actions/setup-python@v5
+              with:
+                  python-version: "3.12"
+                  cache: pip
+                  cache-dependency-path: requirements-docs.txt
+
+            - name: Resolve the released version
+              id: version
+              run: |
+                  VERSION="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null | sed 's/^v//')"
+                  if [ -z "$VERSION" ]; then
+                    VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+                  fi
+                  echo "Building docs for pgQuant $VERSION"
+                  echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+            - name: Install MkDocs Material
+              run: pip install -r requirements-docs.txt
+
+            - name: Build site
+              env:
+                  PGQUANT_VERSION: ${{ steps.version.outputs.version }}
+              run: mkdocs build --strict
+
+            - name: Upload Pages artifact
+              if: github.event_name != 'pull_request'
+              uses: actions/upload-pages-artifact@v3
+              with:
+                  path: site
+
+    deploy:
+        if: >-
+            github.event_name != 'pull_request' &&
+            (github.event_name != 'workflow_run' ||
+             (github.event.workflow_run.conclusion == 'success' &&
+              github.event.workflow_run.head_branch == 'main'))
+        needs: build
+        runs-on: ubuntu-latest
+        permissions:
+            pages: write
+            id-token: write
+        environment:
+            name: github-pages
+            url: ${{ steps.deployment.outputs.page_url }}
+        steps:
+            - name: Configure Pages
+              uses: actions/configure-pages@v5
+              with:
+                  # Creates the Pages site with the "GitHub Actions" source if it
+                  # does not exist yet. Harmless once it is already enabled.
+                  enablement: true
+
+            - name: Deploy to GitHub Pages
+              id: deployment
+              uses: actions/deploy-pages@v4

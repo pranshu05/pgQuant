@@ -23,3 +23,5 @@ PROGRESS.md
 pgquant_PROJECT_PLAN.md
 DECISIONS.md
 Course Data/
+# MkDocs build output
+/site/
