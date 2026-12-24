@@ -99,7 +99,9 @@ pub fn compute_shrinkage_cov_lw_from_matrix(
         return Err("Need at least 2 symbols to compute covariance");
     }
     if num_dates < 3 {
-        return Err("Need at least 3 overlapping dates to compute Ledoit-Wolf shrinkage covariance");
+        return Err(
+            "Need at least 3 overlapping dates to compute Ledoit-Wolf shrinkage covariance",
+        );
     }
 
     for j in 0..num_symbols {
@@ -421,7 +423,9 @@ mod unit_tests {
         let returns = DMatrix::from_row_slice(
             5,
             2,
-            &[0.01, 0.02, 0.03, 0.06, -0.02, -0.04, 0.04, 0.05, -0.01, -0.04],
+            &[
+                0.01, 0.02, 0.03, 0.06, -0.02, -0.04, 0.04, 0.05, -0.01, -0.04,
+            ],
         );
         let shrunk = compute_shrinkage_cov_lw_from_matrix(returns).unwrap();
 
@@ -508,11 +512,8 @@ mod unit_tests {
     #[test]
     fn test_shrinkage_cov_lw_identity_target() {
         // Sample covariance is already an exact scaled identity: S = (0.0004 / 3) * I
-        let returns = DMatrix::from_row_slice(
-            4,
-            2,
-            &[0.01, 0.01, 0.01, -0.01, -0.01, 0.01, -0.01, -0.01],
-        );
+        let returns =
+            DMatrix::from_row_slice(4, 2, &[0.01, 0.01, 0.01, -0.01, -0.01, 0.01, -0.01, -0.01]);
         let shrunk = compute_shrinkage_cov_lw_from_matrix(returns).unwrap();
         let expected_var = 0.0004 / 3.0;
 
