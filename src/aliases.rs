@@ -254,6 +254,26 @@ pub fn pgq_sample_cov_matrix(
     crate::covariance::core::pgquant_sample_cov_matrix(query)
 }
 
+/// `pgq_` alias for [`crate::covariance::rolling::pgquant_rolling_cov_matrix`].
+#[allow(clippy::type_complexity)]
+#[pg_extern]
+pub fn pgq_rolling_cov_matrix(
+    query: &str,
+    window: i32,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(date, pgrx::datum::Date),
+            name!(symbols, Vec<String>),
+            name!(cov_matrix, Vec<f64>),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::covariance::rolling::pgquant_rolling_cov_matrix(query, window)
+}
+
 /// `pgq_` alias for [`crate::covariance::core::pgquant_shrinkage_cov_lw`].
 #[pg_extern]
 pub fn pgq_shrinkage_cov_lw(
