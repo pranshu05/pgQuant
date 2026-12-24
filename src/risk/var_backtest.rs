@@ -60,6 +60,9 @@ pub fn compute_var_backtest(
     }
     if var_forecast.iter().any(|v| v.is_nan() || v.is_infinite()) {
         return Err("VaR forecast array cannot contain NaN or infinite values");
+    }   
+    if var_forecast.iter().any(|v| *v <= 0.0) {
+        return Err("VaR forecast values must be positive");
     }
 
     let n = returns.len();
@@ -336,6 +339,14 @@ mod unit_tests {
         );
         assert!(compute_var_backtest(&[0.01], &[0.02], 0.0).is_err());
         assert!(compute_var_backtest(&[0.01], &[0.02], f64::NAN).is_err());
+
+        assert_eq!(
+            compute_var_backtest(&[0.01], &[-0.05], 0.95).unwrap_err(),
+            "VaR forecast values must be positive");
+            
+        assert_eq!(
+            compute_var_backtest(&[0.01], &[0.0], 0.95).unwrap_err(),
+            "VaR forecast values must be positive");    
     }
 }
 

@@ -19,6 +19,9 @@ pub fn compute_rolling_var_es_series(
     window: usize,
     confidence: f64,
 ) -> Result<Vec<(f64, f64)>, &'static str> {
+    if values.iter().any(|v| v.is_nan() || v.is_infinite()) {
+        return Err("values array cannot contain NaN or infinite values");
+    }   
     if window <= 1 {
         return Err("Window size must be greater than 1");
     }
@@ -61,7 +64,7 @@ fn push_symbol_rows(
     out: &mut Vec<RollingVarEsRow>,
 ) -> Result<(), &'static str> {
     let values: Vec<f64> = rows.iter().map(|&(_, value)| value).collect();
-
+    
     for (offset, (var, es)) in compute_rolling_var_es_series(&values, window, confidence)?
         .into_iter()
         .enumerate()
@@ -142,7 +145,17 @@ mod unit_tests {
         // of length 40 have fully known order statistics.
         (1..=41).map(|i| (i as f64 - 20.0) / 1000.0).collect()
     }
+    
+    #[test]
+    fn test_rolling_var_es_nan_and_infinity() {    
 
+      assert_eq!(compute_rolling_var_es_series(&[0.01,f64::NAN], 10, 0.95).unwrap_err(),
+        "values array cannot contain NaN or infinite values");
+
+      assert_eq!(compute_rolling_var_es_series(&[0.01,f64::INFINITY], 10, 0.95).unwrap_err(),
+        "values array cannot contain NaN or infinite values");
+    } 
+    
     #[test]
     fn test_rolling_var_es_hand_computed() {
         // window = 40, confidence = 0.95 -> alpha = 0.05
@@ -273,7 +286,7 @@ mod tests {
         assert!((results[1].1 - 0.017).abs() < 1e-12);
         assert!((results[1].2 - 0.0175).abs() < 1e-12);
     }
-
+        
     #[pg_test(error = "Window size must be greater than 1")]
     fn test_pg_quant_rolling_var_es_bad_window_errors() {
         let _ = pgquant_rolling_var_es("SELECT 1", 1, 0.95);
@@ -283,8 +296,8 @@ mod tests {
     fn test_pg_quant_rolling_var_es_bad_confidence_errors() {
         let _ = pgquant_rolling_var_es("SELECT 1", 10, 1.5);
     }
-
-    #[pg_test(error = "Returns array cannot contain NaN or infinite values")]
+      
+    #[pg_test(error = "values array cannot contain NaN or infinite values")]
     fn test_pg_quant_rolling_var_es_nan_errors() {
         Spi::run(
             "CREATE TEMP TABLE test_rolling_nan (symbol text, date date, ret double precision);",
