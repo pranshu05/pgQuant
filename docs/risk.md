@@ -241,6 +241,44 @@ Computes the per-period regression intercept: `alpha = mean(asset) - beta * mean
   FROM aligned;
   ```
 
+## Benchmark-Relative Performance
+
+Tracking error and information ratio measure a return series relative to a benchmark. Both form the aligned excess series `e_t = asset_t - benchmark_t` and use its sample standard deviation (`n - 1`), the same definition as `pgquant_sharpe` and PostgreSQL's `stddev_samp`.
+
+### `pgquant_tracking_error(asset_returns DOUBLE PRECISION[], benchmark_returns DOUBLE PRECISION[], periods_per_year INTEGER DEFAULT 252)`
+Computes `tracking_error = stddev_samp(asset - benchmark) * sqrt(periods_per_year)`.
+- **Arguments:**
+  - `asset_returns`: Array of finite asset returns, in date order.
+  - `benchmark_returns`: Array of finite benchmark returns, aligned one-to-one by date with `asset_returns` and of the same length.
+  - `periods_per_year`: Annualization factor (default `252` for daily equity data; `1` for the un-annualized value).
+- **Returns:** `DOUBLE PRECISION` — the annualized tracking error.
+- **Errors:** raises an error on empty arrays, fewer than 2 observations, mismatched lengths, NaN or infinite returns, `periods_per_year <= 0`, and zero excess-return dispersion (a constant excess series, including identical asset and benchmark arrays).
+- **Example:**
+  ```sql
+  -- excess = [0.01, -0.01, 0.03, 0.02], sample stddev ≈ 0.0170783
+  SELECT pgquant_tracking_error(
+      asset_returns => ARRAY[0.03, 0.01, 0.04, 0.02]::DOUBLE PRECISION[],
+      benchmark_returns => ARRAY[0.02, 0.02, 0.01, 0.00]::DOUBLE PRECISION[]
+  ) AS tracking_error;
+  -- ≈ 0.2711
+  ```
+
+### `pgquant_information_ratio(asset_returns DOUBLE PRECISION[], benchmark_returns DOUBLE PRECISION[], periods_per_year INTEGER DEFAULT 252)`
+Computes `information_ratio = mean(asset - benchmark) / stddev_samp(asset - benchmark) * sqrt(periods_per_year)`, which equals `mean(asset - benchmark) * periods_per_year / tracking_error`.
+- **Arguments:** same as `pgquant_tracking_error`.
+- **Returns:** `DOUBLE PRECISION` — the annualized information ratio.
+- **Errors:** same as `pgquant_tracking_error`, with an error message naming the information ratio for zero excess-return dispersion.
+- **Example:**
+  ```sql
+  -- Same excess series: mean = 0.0125, sample stddev ≈ 0.0170783
+  SELECT pgquant_information_ratio(
+      asset_returns => ARRAY[0.03, 0.01, 0.04, 0.02]::DOUBLE PRECISION[],
+      benchmark_returns => ARRAY[0.02, 0.02, 0.01, 0.00]::DOUBLE PRECISION[],
+      periods_per_year => 252
+  ) AS information_ratio;
+  -- ≈ 11.6190
+  ```
+
 ## Maximum Drawdown
 
 Maximum drawdown is the worst peak-to-trough loss of a cumulative return path. It complements VaR and ES, which describe the return distribution and ignore the order of returns.
