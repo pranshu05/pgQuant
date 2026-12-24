@@ -19,6 +19,9 @@ pub fn compute_rolling_var_es_series(
     window: usize,
     confidence: f64,
 ) -> Result<Vec<(f64, f64)>, &'static str> {
+    if values.iter().any(|v| v.is_nan() || v.is_infinite()) {
+        return Err("Returns array cannot contain NaN or infinite values");
+    }
     if window <= 1 {
         return Err("Window size must be greater than 1");
     }
@@ -140,6 +143,19 @@ mod unit_tests {
         // 41 returns in 0.001 steps from -0.019 to 0.021, so the two windows
         // of length 40 have fully known order statistics.
         (1..=41).map(|i| (i as f64 - 20.0) / 1000.0).collect()
+    }
+
+    #[test]
+    fn test_rolling_var_es_nan_and_infinity() {
+        assert_eq!(
+            compute_rolling_var_es_series(&[0.01, f64::NAN], 10, 0.95).unwrap_err(),
+            "Returns array cannot contain NaN or infinite values"
+        );
+
+        assert_eq!(
+            compute_rolling_var_es_series(&[0.01, f64::INFINITY], 10, 0.95).unwrap_err(),
+            "Returns array cannot contain NaN or infinite values"
+        );
     }
 
     #[test]
