@@ -18,6 +18,9 @@ Then, in the database you want to use it from:
 
 ```sql
 CREATE EXTENSION pgquant;
+
+-- Which version is installed, e.g. "pgquant 0.10.1".
+SELECT pgquant_version();
 ```
 
 Release zips for each PostgreSQL major version, and the `cargo-pgrx` build from source, are covered in the [installation section of the README](https://github.com/pranshu05/pgQuant#installation).
