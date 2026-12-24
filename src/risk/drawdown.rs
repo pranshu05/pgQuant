@@ -14,35 +14,26 @@ pub fn validate_returns(returns: &[f64]) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Tracks log wealth, its running peak, and the worst drawdown.
-///
-/// Log wealth avoids overflow while compounding returns. `exp_m1` keeps
-/// drawdown calculations precise when wealth is close to its peak.
+/// Running state for maximum drawdown, tracked as a log ratio to the running peak.
 pub struct DrawdownTracker {
-    log_wealth: f64,
-    log_peak: f64,
+    log_ratio: f64,
     max_dd: f64,
 }
 
 impl DrawdownTracker {
     pub fn new() -> Self {
         Self {
-            log_wealth: 0.0,
-            log_peak: 0.0,
+            log_ratio: 0.0,
             max_dd: 0.0,
         }
     }
 
     pub fn update(&mut self, r: f64) {
-        self.log_wealth += r.ln_1p();
+        self.log_ratio = (self.log_ratio + r.ln_1p()).min(0.0);
+        let dd = -self.log_ratio.exp_m1();
 
-        if self.log_wealth > self.log_peak {
-            self.log_peak = self.log_wealth;
-        }
-
-        let drawdown = -(self.log_wealth - self.log_peak).exp_m1();
-        if drawdown > self.max_dd {
-            self.max_dd = drawdown;
+        if dd > self.max_dd {
+            self.max_dd = dd;
         }
     }
 
@@ -120,6 +111,11 @@ mod unit_tests {
     fn test_max_drawdown_large_wealth_does_not_overflow() {
     let drawdown = compute_max_drawdown(&[1e200, 1e200, -0.5]).unwrap();
     assert!((drawdown - 0.5).abs() < 1e-12);
+    }
+        #[test]
+    fn test_max_drawdown_preserves_tiny_drop_after_large_gain() {
+        let drawdown = compute_max_drawdown(&[1e200, -1e-15]).unwrap();
+        assert!((drawdown - 1e-15).abs() < 1e-20);
     }
 
     #[test]
