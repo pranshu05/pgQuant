@@ -75,6 +75,18 @@ The historical method uses a **nearest-rank** quantile: with `alpha = 1 - confid
   SELECT pgquant_es_gaussian(0.0005, 0.012, 0.95);
   ```
 
+### `pgquant_portfolio_var_es(weights DOUBLE PRECISION[], cov_matrix DOUBLE PRECISION[], confidence DOUBLE PRECISION DEFAULT 0.95, mean_returns DOUBLE PRECISION[] DEFAULT NULL)`
+The Gaussian VaR and ES of a portfolio, straight from its weights and a covariance matrix. With `mu_p = w'mu` and `sigma_p = sqrt(w' Sigma w)`, the results are those of `pgquant_var_gaussian(mu_p, sigma_p, confidence)` and `pgquant_es_gaussian(mu_p, sigma_p, confidence)`.
+- **Arguments:** `weights`, one per asset; `cov_matrix`, the flat `N x N` matrix in the same asset order, as returned by `pgquant_sample_cov_matrix`; `confidence`, default `0.95`; `mean_returns`, one mean per asset, where `NULL` (the default) means zero.
+- **Returns:** `TABLE(portfolio_mean DOUBLE PRECISION, portfolio_volatility DOUBLE PRECISION, var DOUBLE PRECISION, es DOUBLE PRECISION)`, one row.
+- **Example:**
+  ```sql
+  SELECT * FROM pgquant_portfolio_var_es(ARRAY[0.6, 0.4], ARRAY[0.04, 0.015, 0.015, 0.09]);
+  ```
+  This gives a volatility of about `0.190`, a VaR of `0.312` and an ES of `0.391`.
+
+  The weights don't have to sum to `1`, unlike in `pgquant_risk_decomposition`, so long-short books work. Positions in currency work too, and then all four columns are in currency. The horizon is that of the covariance matrix: daily covariances give a one-day VaR. A matrix that is asymmetric beyond rounding, or a portfolio variance that is not positive, raises an error.
+
 ### `pgquant_var_t(mean DOUBLE PRECISION, stddev DOUBLE PRECISION, dof DOUBLE PRECISION, confidence DOUBLE PRECISION)`
 - **Arguments:** `mean`, `stddev`, `dof` (degrees of freedom, strictly positive), `confidence`. Lower `dof` means fatter tails; `5` is a common choice for daily equity data.
 - **Returns:** `DOUBLE PRECISION`, the loss threshold from a Student-t distribution located at `mean` and scaled by `stddev`.

@@ -124,6 +124,26 @@ pub fn pgq_drawdown_stats(
     crate::risk::drawdown::pgquant_drawdown_stats(returns)
 }
 
+/// `pgq_` alias for [`crate::risk::portfolio::pgquant_portfolio_var_es`].
+#[pg_extern]
+#[allow(clippy::type_complexity)]
+pub fn pgq_portfolio_var_es(
+    weights: Vec<f64>,
+    cov_matrix: Vec<f64>,
+    confidence: default!(f64, 0.95),
+    mean_returns: default!(Option<Vec<f64>>, "NULL"),
+) -> TableIterator<
+    'static,
+    (
+        name!(portfolio_mean, f64),
+        name!(portfolio_volatility, f64),
+        name!(var, f64),
+        name!(es, f64),
+    ),
+> {
+    crate::risk::portfolio::pgquant_portfolio_var_es(weights, cov_matrix, confidence, mean_returns)
+}
+
 /// `pgq_` alias for [`crate::risk::ratios::pgquant_sharpe`].
 #[pg_extern]
 pub fn pgq_sharpe(returns: Vec<f64>, risk_free: f64, periods_per_year: i32) -> f64 {
