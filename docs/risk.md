@@ -88,34 +88,26 @@ The Gaussian VaR and ES of a portfolio, straight from its weights and a covarian
   The weights don't have to sum to `1`, unlike in `pgquant_risk_decomposition`, so long-short books work. Positions in currency work too, and then all four columns are in currency. The horizon is that of the covariance matrix: daily covariances give a one-day VaR. A matrix that is asymmetric beyond rounding, or a portfolio variance that is not positive, raises an error.
 
 ### `pgquant_var_t(mean DOUBLE PRECISION, stddev DOUBLE PRECISION, dof DOUBLE PRECISION, confidence DOUBLE PRECISION)`
-- **Arguments:** `mean`, `stddev`, `dof` (degrees of freedom, strictly positive), `confidence`. Lower `dof` means fatter tails; `5` is a common choice for daily equity data.
-- **Returns:** `DOUBLE PRECISION`, the loss threshold from a Student-t distribution located at `mean` and scaled by `stddev`.
+Computes the Student-t Value at Risk using the inverse cumulative distribution function.
+- **Arguments:**
+  - `mean`: Finite location parameter of the Student-t distribution.
+  - `stddev`: Positive, finite scale parameter of the Student-t distribution.
+  - `dof`: Finite degrees of freedom strictly greater than 0. The error for invalid values is `Degrees of freedom must be strictly positive and finite`.
+  - `confidence`: Confidence level (e.g., 0.95).
+- **Returns:** `DOUBLE PRECISION` — the negated return quantile at probability `1 - confidence`.
 - **Example:**
   ```sql
   SELECT pgquant_var_t(0.0005, 0.012, 5.0, 0.95);
   ```
 
 ### `pgquant_es_t(mean DOUBLE PRECISION, stddev DOUBLE PRECISION, dof DOUBLE PRECISION, confidence DOUBLE PRECISION)`
-- **Arguments:** as above.
-- **Returns:** `DOUBLE PRECISION`, the corresponding expected shortfall.
-- **Example:**
-  ```sql
-  SELECT pgquant_es_t(0.0005, 0.012, 5.0, 0.95);
-  ```
-
-### `pgquant_var_cf(returns DOUBLE PRECISION[], confidence DOUBLE PRECISION)`
-The Cornish-Fisher expansion adjusts the normal quantile using the sample skewness and excess kurtosis, so a series with a fat left tail gets a wider quantile than the Gaussian method would give it.
-- **Arguments:** `returns`, at least four observations; `confidence`.
-- **Returns:** `DOUBLE PRECISION`, the loss threshold.
-- **Example:**
-  ```sql
-  SELECT pgquant_var_cf(ARRAY[0.01, -0.02, 0.03, -0.05, 0.0, 0.02]::double precision[], 0.95);
-  ```
-  The expansion is only monotonic for some combinations of skewness and kurtosis. When the fitted quantile curve is not monotonic the function raises an error instead of returning a quantile that does not mean anything.
-
-### `pgquant_es_cf(returns DOUBLE PRECISION[], confidence DOUBLE PRECISION)`
-- **Arguments:** as above.
-- **Returns:** `DOUBLE PRECISION`, the expected shortfall on the same Cornish-Fisher quantile curve, so the ES and the VaR stay consistent with each other.
+Computes the Student-t Expected Shortfall, the expected loss in the lower tail beyond the Student-t VaR threshold.
+- **Arguments:**
+  - `mean`: Finite location parameter of the Student-t distribution.
+  - `stddev`: Positive, finite scale parameter of the Student-t distribution.
+  - `dof`: Finite degrees of freedom strictly greater than 1. The error for invalid values is `Degrees of freedom must be > 1 for Expected Shortfall to be defined`.
+  - `confidence`: Confidence level (e.g., 0.95).
+- **Returns:** `DOUBLE PRECISION` — the negated conditional mean of returns in the lower tail.
 - **Example:**
   ```sql
   SELECT pgquant_es_cf(ARRAY[0.01, -0.02, 0.03, -0.05, 0.0, 0.02]::double precision[], 0.95);

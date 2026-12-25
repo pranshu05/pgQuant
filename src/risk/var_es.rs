@@ -180,8 +180,8 @@ pub fn compute_var_t(
     if stddev <= 0.0 || stddev.is_nan() || stddev.is_infinite() {
         return Err("Standard deviation must be strictly positive and finite");
     }
-    if dof <= 2.0 || dof.is_nan() || dof.is_infinite() {
-        return Err("Degrees of freedom must be > 2 for the Student-t variance to be defined");
+    if dof <= 0.0 || dof.is_nan() || dof.is_infinite() {
+        return Err("Degrees of freedom must be strictly positive and finite");
     }
     let t_dist = StudentsT::new(mean, stddev, dof)
         .map_err(|_| "Failed to initialize Student-t distribution")?;
@@ -205,8 +205,8 @@ pub fn compute_es_t(
     if stddev <= 0.0 || stddev.is_nan() || stddev.is_infinite() {
         return Err("Standard deviation must be strictly positive and finite");
     }
-    if dof <= 2.0 || dof.is_nan() || dof.is_infinite() {
-        return Err("Degrees of freedom must be > 2 for the Student-t variance to be defined");
+    if dof <= 1.0 || dof.is_nan() || dof.is_infinite() {
+        return Err("Degrees of freedom must be > 1 for Expected Shortfall to be defined");
     }
     let alpha = 1.0 - confidence;
     let standard_t = StudentsT::new(0.0, 1.0, dof)
@@ -389,21 +389,25 @@ mod unit_tests {
     #[test]
     fn test_t_validation() {
         assert!(compute_var_t(0.0, 1.0, 0.0, 0.95).is_err());
-        assert!(compute_var_t(0.0, 1.0, 2.0, 0.95).is_err());
+        assert!(compute_var_t(0.0, 1.0, 1.0, 0.95).is_ok());
+        assert!(compute_var_t(0.0, 1.0, 2.0, 0.95).is_ok());
         assert!(compute_es_t(0.0, 1.0, 1.0, 0.95).is_err());
-        assert!(compute_es_t(0.0, 1.0, 2.0, 0.95).is_err());
+        assert!(compute_es_t(0.0, 1.0, 1.5, 0.95).is_ok());
+        assert!(compute_es_t(0.0, 1.0, 2.0, 0.95).is_ok());
     }
 
     #[test]
     fn test_t_dof_boundary_errors_documented_messages() {
-        for dof in [f64::NEG_INFINITY, -1.0, 0.0, 1.0, 2.0, f64::NAN, f64::INFINITY] {
+        for dof in [f64::NEG_INFINITY, -1.0, 0.0, f64::NAN, f64::INFINITY] {
             assert_eq!(
                 compute_var_t(0.0, 1.0, dof, 0.95).unwrap_err(),
-                "Degrees of freedom must be > 2 for the Student-t variance to be defined"
+                "Degrees of freedom must be strictly positive and finite"
             );
+        }
+        for dof in [f64::NEG_INFINITY, -1.0, 0.0, 1.0, f64::NAN, f64::INFINITY] {
             assert_eq!(
                 compute_es_t(0.0, 1.0, dof, 0.95).unwrap_err(),
-                "Degrees of freedom must be > 2 for the Student-t variance to be defined"
+                "Degrees of freedom must be > 1 for Expected Shortfall to be defined"
             );
         }
     }
@@ -511,14 +515,14 @@ mod tests {
         assert!(high > low);
     }
 
-    #[pg_test(error = "Degrees of freedom must be > 2 for the Student-t variance to be defined")]
+    #[pg_test(error = "Degrees of freedom must be strictly positive and finite")]
     fn test_pg_t_var_dof_boundary() {
-        pgquant_var_t(0.0, 1.0, 2.0, 0.95);
+        pgquant_var_t(0.0, 1.0, 0.0, 0.95);
     }
 
-    #[pg_test(error = "Degrees of freedom must be > 2 for the Student-t variance to be defined")]
+    #[pg_test(error = "Degrees of freedom must be > 1 for Expected Shortfall to be defined")]
     fn test_pg_t_es_dof_boundary() {
-        pgquant_es_t(0.0, 1.0, 2.0, 0.95);
+        pgquant_es_t(0.0, 1.0, 1.0, 0.95);
     }
 
     #[pg_test(error = "Confidence must be strictly between 0.0 and 1.0 (e.g., 0.95)")]
