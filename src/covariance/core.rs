@@ -5,6 +5,18 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) type CovInternalResult = Result<Option<(Vec<String>, DMatrix<f64>)>, pgrx::spi::Error>;
 
 pub(crate) fn fetch_and_align_returns(query: &str, min_dates: usize) -> CovInternalResult {
+    Ok(fetch_and_align_returns_with_dates(query, min_dates, false)?
+        .map(|(symbols, _, matrix)| (symbols, matrix)))
+}
+
+pub(crate) type DatedCovInternalResult =
+    Result<Option<(Vec<String>, Vec<pgrx::datum::Date>, DMatrix<f64>)>, pgrx::spi::Error>;
+
+pub(crate) fn fetch_and_align_returns_with_dates(
+    query: &str,
+    min_dates: usize,
+    reject_invalid: bool,
+) -> DatedCovInternalResult {
     let data = crate::spi_helpers::fetch_timeseries(query)?;
     if data.is_empty() {
         return Ok(None);
@@ -14,8 +26,18 @@ pub(crate) fn fetch_and_align_returns(query: &str, min_dates: usize) -> CovInter
     let mut date_map: BTreeMap<pgrx::datum::Date, BTreeMap<String, f64>> = BTreeMap::new();
 
     for (sym, date, val) in data {
+        pgrx::check_for_interrupts!();
+
+        if reject_invalid && !val.is_finite() {
+            pgrx::error!("pgquant_rolling_cov_matrix: Returns must contain only finite values");
+        }
+
         symbols_set.insert(sym.clone());
-        date_map.entry(date).or_default().insert(sym, val);
+        let previous = date_map.entry(date).or_default().insert(sym, val);
+
+        if reject_invalid && previous.is_some() {
+            pgrx::error!("pgquant_rolling_cov_matrix: Duplicate symbol/date pair");
+        }
     }
 
     let symbols: Vec<String> = symbols_set.into_iter().collect();
@@ -56,7 +78,7 @@ pub(crate) fn fetch_and_align_returns(query: &str, min_dates: usize) -> CovInter
     }
 
     let returns_matrix = DMatrix::from_row_slice(num_dates, num_symbols, &matrix_data);
-    Ok(Some((symbols, returns_matrix)))
+    Ok(Some((symbols, aligned_dates, returns_matrix)))
 }
 
 pub fn compute_sample_cov_internal(query: &str) -> CovInternalResult {
@@ -70,7 +92,7 @@ pub fn compute_sample_cov_internal(query: &str) -> CovInternalResult {
 
 // Center before forming the Gram matrix. Subtracting two raw moments
 // can lose the entire variance of a nearly constant return series.
-fn sample_covariance(mut returns: DMatrix<f64>) -> DMatrix<f64> {
+pub(crate) fn sample_covariance(mut returns: DMatrix<f64>) -> DMatrix<f64> {
     let t = returns.nrows() as f64;
     for mut column in returns.column_iter_mut() {
         // Shift first so even a repeated, inexact decimal centers to zero.

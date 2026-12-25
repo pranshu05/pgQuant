@@ -15,6 +15,10 @@ use super::core::{
 /// multiplied by the bias correction `1 / (1 - sum_t w_t^2)` so the estimator
 /// matches the `1 / (T - 1)` convention of the sample covariance when
 /// `lambda -> 1`.
+///
+/// The calculation accumulates pairwise weight products in linear time
+/// and cancels the common lambda factor before division, avoiding
+/// cancellation in the bias correction for small positive lambda values.
 pub fn compute_ewma_cov_from_matrix(
     returns_matrix: DMatrix<f64>,
     lambda: f64,
@@ -33,51 +37,68 @@ pub fn compute_ewma_cov_from_matrix(
         return Err("Need at least 2 overlapping dates across all symbols to compute covariance");
     }
 
-    // Raw RiskMetrics weights: newest date gets 1.0, each older date is
-    // multiplied by lambda once more.
-    let mut raw_weights = vec![0.0_f64; num_dates];
+    // Factor lambda out of the weights of all dates except the newest.
+    // The common factor cancels from the covariance and bias correction.
+    let mut older_weights = vec![0.0_f64; num_dates - 1];
     let mut weight = 1.0_f64;
-    for t in (0..num_dates).rev() {
-        raw_weights[t] = weight;
+    let mut older_sum = 0.0_f64;
+    let mut scaled_pair_sum = 0.0_f64;
+
+    for t in (0..num_dates - 1).rev() {
+        older_weights[t] = weight;
+
+        // Sum pairwise weight products after factoring out lambda.
+        // Accumulating against the running sum avoids a quadratic loop.
+        scaled_pair_sum += weight * (1.0 + lambda * older_sum);
+        older_sum += weight;
         weight *= lambda;
     }
-    let weight_sum: f64 = raw_weights.iter().sum();
-    let weights: Vec<f64> = raw_weights.iter().map(|w| w / weight_sum).collect();
 
-    // Weighted mean per symbol.
-    let mut means: DVector<f64> = DVector::zeros(num_symbols);
-    for t in 0..num_dates {
-        for j in 0..num_symbols {
-            means[j] += weights[t] * returns_matrix[(t, j)];
-        }
-    }
+    let weight_sum = 1.0 + lambda * older_sum;
 
-    // Center the returns around the weighted means.
-    let mut centered = returns_matrix.clone();
-    for t in 0..num_dates {
+    // Center relative to the newest observation before computing the mean.
+    // Store the mean offset with its common lambda factor removed.
+    let mut centered = returns_matrix;
+    let mut scaled_means: DVector<f64> = DVector::zeros(num_symbols);
+
+    for (t, &weight) in older_weights.iter().enumerate() {
         #[cfg(not(test))]
         pgrx::check_for_interrupts!();
+
         for j in 0..num_symbols {
-            centered[(t, j)] -= means[j];
+            let origin = centered[(num_dates - 1, j)];
+            centered[(t, j)] -= origin;
+            scaled_means[j] += (weight / weight_sum) * centered[(t, j)];
         }
     }
 
-    // Weighted covariance, symmetric by construction.
+    // Center the older observations around the weighted mean.
+    for t in 0..num_dates - 1 {
+        for j in 0..num_symbols {
+            centered[(t, j)] -= lambda * scaled_means[j];
+        }
+    }
+
+    // Both the weighted scatter and the bias correction contain lambda.
+    // Cancel it analytically, avoiding cancellation and tiny reciprocals.
+    let denominator = 2.0 * scaled_pair_sum / weight_sum;
+
     let mut cov = DMatrix::zeros(num_symbols, num_symbols);
+
     for i in 0..num_symbols {
         for j in i..num_symbols {
-            let mut acc = 0.0_f64;
-            for t in 0..num_dates {
-                acc += weights[t] * centered[(t, i)] * centered[(t, j)];
+            // Contribution from the newest observation after scaling.
+            let mut acc = lambda * scaled_means[i] * scaled_means[j];
+
+            for (t, &weight) in older_weights.iter().enumerate() {
+                acc += weight * centered[(t, i)] * centered[(t, j)];
             }
-            cov[(i, j)] = acc;
-            cov[(j, i)] = acc;
+
+            let value = acc / denominator;
+            cov[(i, j)] = value;
+            cov[(j, i)] = value;
         }
     }
-
-    // Bias correction so lambda -> 1 reproduces the sample covariance.
-    let sum_w2: f64 = weights.iter().map(|w| w * w).sum();
-    cov *= 1.0 / (1.0 - sum_w2);
 
     Ok(cov)
 }
@@ -150,6 +171,62 @@ pub fn pgquant_ewma_cov_matrix(
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    #[test]
+    fn test_ewma_cov_small_lambda() {
+        let returns = DMatrix::from_row_slice(2, 2, &[0.0, 1.0, 2.0, 5.0]);
+        let expected = DMatrix::from_row_slice(2, 2, &[2.0, 4.0, 4.0, 8.0]);
+
+        for lambda in [1e-12, 1e-20, 1e-100, 1e-300] {
+            let cov = compute_ewma_cov_from_matrix(returns.clone(), lambda).unwrap();
+
+            for (actual, want) in cov.iter().zip(expected.iter()) {
+                assert!(
+                    actual.is_finite() && (actual - want).abs() < 1e-12,
+                    "lambda = {lambda}: expected {want}, got {actual}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_ewma_cov_subnormal_lambda() {
+        let returns = DMatrix::from_row_slice(2, 2, &[0.0, 1.0, 2.0, 5.0]);
+        let expected = DMatrix::from_row_slice(2, 2, &[2.0, 4.0, 4.0, 8.0]);
+
+        let lambda = f64::from_bits(1);
+        let cov = compute_ewma_cov_from_matrix(returns, lambda).unwrap();
+
+        for (actual, want) in cov.iter().zip(expected.iter()) {
+            assert!(
+                actual.is_finite() && (actual - want).abs() < 1e-12,
+                "expected {want}, got {actual}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_ewma_cov_small_lambda_three_dates() {
+        let returns = DMatrix::from_row_slice(3, 2, &[-3.0, 8.0, 0.0, 5.0, 2.0, 1.0]);
+
+        let lambda = 1e-12;
+        let l2 = lambda * lambda;
+        let denominator = 2.0 * (1.0 + lambda + l2);
+
+        let aa = (4.0 + 25.0 * lambda + 9.0 * l2) / denominator;
+        let ab = (-8.0 - 35.0 * lambda - 9.0 * l2) / denominator;
+        let bb = (16.0 + 49.0 * lambda + 9.0 * l2) / denominator;
+
+        let expected = DMatrix::from_row_slice(2, 2, &[aa, ab, ab, bb]);
+        let cov = compute_ewma_cov_from_matrix(returns, lambda).unwrap();
+
+        for (actual, want) in cov.iter().zip(expected.iter()) {
+            assert!(
+                actual.is_finite() && (actual - want).abs() < 1e-12,
+                "expected {want}, got {actual}"
+            );
+        }
+    }
 
     #[test]
     fn test_lambda_validation() {
@@ -256,6 +333,48 @@ mod tests {
     use pgrx::prelude::*;
 
     const TEST_QUERY: &str = "SELECT symbol, date, ret FROM ewma_cov_test";
+
+    #[pg_test]
+    fn test_pgquant_ewma_cov_small_lambda() {
+        let query = "
+            SELECT symbol, date::date, ret
+            FROM (VALUES
+                ('A', '2026-01-01', 0.0::double precision),
+                ('B', '2026-01-01', 1.0),
+                ('A', '2026-01-02', 2.0),
+                ('B', '2026-01-02', 5.0)
+            ) AS t(symbol, date, ret)
+        ";
+
+        let lambda = 1e-20;
+        let rows: Vec<_> = pgquant_ewma_cov(query, lambda).unwrap().collect();
+
+        assert_eq!(rows.len(), 4);
+
+        for (s1, s2, value) in rows {
+            let expected = match (s1.as_str(), s2.as_str()) {
+                ("A", "A") => 2.0,
+                ("A", "B") | ("B", "A") => 4.0,
+                ("B", "B") => 8.0,
+                _ => panic!("Unexpected symbol pair"),
+            };
+
+            assert!(
+                value.is_finite() && (value - expected).abs() < 1e-12,
+                "{s1}-{s2}: expected {expected}, got {value}"
+            );
+        }
+
+        let matrix: Vec<_> = pgquant_ewma_cov_matrix(query, lambda).unwrap().collect();
+
+        assert_eq!(matrix.len(), 1);
+        assert_eq!(matrix[0].0, vec!["A".to_string(), "B".to_string()]);
+        assert_eq!(matrix[0].1.len(), 4);
+
+        for (actual, expected) in matrix[0].1.iter().zip([2.0, 4.0, 4.0, 8.0]) {
+            assert!(actual.is_finite() && (actual - expected).abs() < 1e-12);
+        }
+    }
 
     #[pg_test]
     fn test_pgquant_ewma_cov_hand_computed() {

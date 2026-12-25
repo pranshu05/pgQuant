@@ -105,6 +105,45 @@ pub fn pgq_max_drawdown(returns: Vec<f64>) -> f64 {
     crate::risk::drawdown::pgquant_max_drawdown(returns)
 }
 
+/// `pgq_` alias for [`crate::risk::drawdown::pgquant_drawdown_stats`].
+#[pg_extern]
+#[allow(clippy::type_complexity)]
+pub fn pgq_drawdown_stats(
+    returns: Vec<f64>,
+) -> TableIterator<
+    'static,
+    (
+        name!(max_drawdown, f64),
+        name!(peak_index, Option<i32>),
+        name!(trough_index, Option<i32>),
+        name!(recovery_index, Option<i32>),
+        name!(max_drawdown_duration, i32),
+        name!(time_underwater, f64),
+    ),
+> {
+    crate::risk::drawdown::pgquant_drawdown_stats(returns)
+}
+
+/// `pgq_` alias for [`crate::risk::portfolio::pgquant_portfolio_var_es`].
+#[pg_extern]
+#[allow(clippy::type_complexity)]
+pub fn pgq_portfolio_var_es(
+    weights: Vec<f64>,
+    cov_matrix: Vec<f64>,
+    confidence: default!(f64, 0.95),
+    mean_returns: default!(Option<Vec<f64>>, "NULL"),
+) -> TableIterator<
+    'static,
+    (
+        name!(portfolio_mean, f64),
+        name!(portfolio_volatility, f64),
+        name!(var, f64),
+        name!(es, f64),
+    ),
+> {
+    crate::risk::portfolio::pgquant_portfolio_var_es(weights, cov_matrix, confidence, mean_returns)
+}
+
 /// `pgq_` alias for [`crate::risk::ratios::pgquant_sharpe`].
 #[pg_extern]
 pub fn pgq_sharpe(returns: Vec<f64>, risk_free: f64, periods_per_year: i32) -> f64 {
@@ -121,6 +160,30 @@ pub fn pgq_sortino(returns: Vec<f64>, risk_free: f64, periods_per_year: i32) -> 
 #[pg_extern]
 pub fn pgq_calmar(returns: Vec<f64>, periods_per_year: i32) -> f64 {
     crate::risk::ratios::pgquant_calmar(returns, periods_per_year)
+}
+
+/// `pgq_` alias for [`crate::risk::ratios::pgquant_tracking_error`].
+#[pg_extern]
+pub fn pgq_tracking_error(
+    asset_returns: Vec<f64>,
+    benchmark_returns: Vec<f64>,
+    periods_per_year: default!(i32, 252),
+) -> f64 {
+    crate::risk::ratios::pgquant_tracking_error(asset_returns, benchmark_returns, periods_per_year)
+}
+
+/// `pgq_` alias for [`crate::risk::ratios::pgquant_information_ratio`].
+#[pg_extern]
+pub fn pgq_information_ratio(
+    asset_returns: Vec<f64>,
+    benchmark_returns: Vec<f64>,
+    periods_per_year: default!(i32, 252),
+) -> f64 {
+    crate::risk::ratios::pgquant_information_ratio(
+        asset_returns,
+        benchmark_returns,
+        periods_per_year,
+    )
 }
 
 /// `pgq_` alias for [`crate::risk::var_es::pgquant_var_historical`].
@@ -252,6 +315,26 @@ pub fn pgq_sample_cov_matrix(
     pgrx::spi::Error,
 > {
     crate::covariance::core::pgquant_sample_cov_matrix(query)
+}
+
+/// `pgq_` alias for [`crate::covariance::rolling::pgquant_rolling_cov_matrix`].
+#[allow(clippy::type_complexity)]
+#[pg_extern]
+pub fn pgq_rolling_cov_matrix(
+    query: &str,
+    window: i32,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(date, pgrx::datum::Date),
+            name!(symbols, Vec<String>),
+            name!(cov_matrix, Vec<f64>),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::covariance::rolling::pgquant_rolling_cov_matrix(query, window)
 }
 
 /// `pgq_` alias for [`crate::covariance::core::pgquant_shrinkage_cov_lw`].
@@ -838,6 +921,34 @@ mod tests {
                 .unwrap()
                 .unwrap();
         assert_eq!(sharpe, sharpe_alias);
+
+        let tracking_error: f64 = Spi::get_one::<f64>(
+            "SELECT pgquant_tracking_error(
+                ARRAY[0.03,0.01,0.04,0.02], ARRAY[0.02,0.02,0.01,0.00])",
+        )
+        .unwrap()
+        .unwrap();
+        let tracking_error_alias: f64 = Spi::get_one::<f64>(
+            "SELECT pgq_tracking_error(
+                ARRAY[0.03,0.01,0.04,0.02], ARRAY[0.02,0.02,0.01,0.00])",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(tracking_error, tracking_error_alias);
+
+        let information_ratio: f64 = Spi::get_one::<f64>(
+            "SELECT pgquant_information_ratio(
+                ARRAY[0.03,0.01,0.04,0.02], ARRAY[0.02,0.02,0.01,0.00])",
+        )
+        .unwrap()
+        .unwrap();
+        let information_ratio_alias: f64 = Spi::get_one::<f64>(
+            "SELECT pgq_information_ratio(
+                ARRAY[0.03,0.01,0.04,0.02], ARRAY[0.02,0.02,0.01,0.00])",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(information_ratio, information_ratio_alias);
 
         let var: f64 = Spi::get_one::<f64>(
             "SELECT pgquant_var_historical(ARRAY[0.02,-0.01,0.03,0.0,-0.02], 0.95)",

@@ -1,271 +1,173 @@
 # Portfolio Optimization
 
-This module provides tools for mean-variance portfolio optimization, allowing you to construct optimal weights based on expected returns and covariance matrices. All functions here are also available under the `pgq_` prefix (e.g. `pgquant_mv_optimize_unconstrained` / `pgq_mv_optimize_unconstrained`); the `pgquant_` names are canonical.
+Everything on this page takes a covariance matrix and returns weights. The difference is what else it takes and what it assumes: mean-variance optimization needs expected returns, which are the hardest input to get right; risk-based allocation needs none, and gives up the claim to an optimal expected return in exchange.
 
-### `pgquant_mv_optimize_unconstrained(returns FLOAT[], cov_matrix FLOAT[], risk_free_rate FLOAT, risk_aversion FLOAT)`
-Calculates the analytical (closed-form) optimal weights for the risky assets in a mean-variance framework without non-negativity (long-only) constraints.
+Use mean-variance when you have a view on expected returns you are willing to defend. Use risk parity or hierarchical risk parity when you want a diversified allocation you can justify without forecasting returns. Use Black-Litterman when you have views but want them expressed relative to the market rather than in isolation.
 
-The solution is computed via:
-$$ w = \frac{1}{\lambda} \Sigma^{-1} (\mu - r_f \mathbf{1}) $$
-Where $\lambda$ is risk aversion, $\Sigma$ is the covariance matrix, $\mu$ is the expected returns vector, and $r_f$ is the risk-free rate.
+All functions here also exist under the `pgq_` prefix. The `pgquant_` names are the documented ones.
 
-- **Arguments:**
-  - `returns`: A 1D array of expected returns for the $N$ assets.
-  - `cov_matrix`: A flattened 1D array of the $N \times N$ covariance matrix (row-major).
-  - `risk_free_rate`: The baseline risk-free rate ($r_f$).
-  - `risk_aversion`: The investor's risk aversion parameter ($\lambda > 0$).
-- **Returns:** A 1D array (`DOUBLE PRECISION[]`) containing the optimal weights for the risky assets.
-- **Note:** Because this is an *unconstrained* optimization, the sum of the returned weights is not guaranteed to be $1.0$, and the weights can be negative (implying short selling). The residual weight $1 - \sum w_i$ is implicitly allocated to the risk-free asset.
+## The inputs they share
+
+Two conventions run through the whole page.
+
+**The covariance matrix is a flat array.** An `N x N` matrix is passed as `N * N` values, row by row: row 0 first, then row 1, and so on. This is the same order `pgquant_sample_cov_matrix` and the other `_matrix` covariance functions return, so you can feed one straight into the other without reshaping. The array is 1-based in SQL, but that only matters if you index into it by hand.
+
+**Weights come back in the order of the matrix.** `weights[1]` belongs to row and column 1 of the covariance matrix, which is the first symbol in the `symbols` array from the covariance function. Nothing is re-sorted.
 
 ```sql
+-- A 2-asset covariance matrix and two expected returns.
+-- Sigma = [[0.04, 0.01], [0.01, 0.05]]
 SELECT pgquant_mv_optimize_unconstrained(
-    ARRAY[0.10, 0.12],
-    ARRAY[0.04, 0.01, 0.01, 0.05],
-    0.02,
-    2.0
+    ARRAY[0.10, 0.12]::double precision[],          -- expected returns
+    ARRAY[0.04, 0.01, 0.01, 0.05]::double precision[], -- covariance, row-major
+    0.02,                                           -- risk-free rate
+    2.0                                             -- risk aversion
 );
 ```
-```text
-pgquant_mv_optimize_unconstrained
-{0.7894736842105262,0.8421052631578947}
-```
 
-### `pgquant_mv_optimize_constrained(returns FLOAT[], cov_matrix FLOAT[], risk_free_rate FLOAT, risk_aversion FLOAT)`
+## Mean-variance optimization
 
-Computes long-only mean-variance portfolio weights using quadratic programming.
+The classic problem: choose weights that balance expected return against variance. Written as a utility, the investor maximises `w^T (mu - r_f) - (lambda / 2) * w^T Sigma w`. `lambda` is risk aversion: at `1` a unit of variance costs as much as a unit of excess return, at `10` variance is expensive and the answer moves towards the minimum-variance portfolio.
 
-- **Arguments:** Same as `pgquant_mv_optimize_unconstrained`.
-- **Returns:** Non-negative weights summing to 1.
-- **Validation:** All inputs must be finite. Risk aversion must be strictly positive.
-- **Numerical precision:** Nonzero covariance entries are preserved. Common linear offsets are removed and small objectives are rescaled without changing the mathematical minimizer.
+Solving the first-order condition gives the closed form
 
-## Black-Litterman Model
+`w = (1 / lambda) * Sigma^-1 * (mu - r_f * 1)`
 
-The Black-Litterman model combines market equilibrium returns with subjective investor views to produce stable expected returns, resolving the sensitivity issues of standard mean-variance optimization.
+which is what the unconstrained version computes, using a pseudo-inverse so a singular matrix returns something rather than failing.
 
-### `pgquant_black_litterman`
-
-Calculates the Black-Litterman posterior expected returns and covariance matrix.
-
-```sql
-SELECT * FROM pgquant_black_litterman(
-    market_weights => ARRAY[0.5, 0.5],
-    cov_matrix => ARRAY[0.04, 0.01, 0.01, 0.05],
-    risk_aversion => 2.0,
-    tau => 0.05,
-    p_matrix => ARRAY[1.0, -1.0], -- 1x2 view matrix
-    q_vector => ARRAY[0.05], -- 1x1 view returns
-    omega_matrix => ARRAY[0.01] -- 1x1 uncertainty matrix
-);
-```
-```text
-expected_returns                          | posterior_covariance
-{0.05666666666666667,0.05111111111111112} | {0.041833333333333333,0.010722222222222223,0.010722222222222223,0.05220370370370371}
-```
-**Returns**: `(expected_returns double precision[], posterior_covariance double precision[])`
-
-### `pgquant_bl_idzorek_omega`
-
-Calibrates the Black-Litterman view uncertainty matrix ($\Omega$) from percentage confidence scores using the closed-form proportional variance method (He & Litterman, 1999; Idzorek, 2005):
-
-$$\Omega_{ii} = \max\left( \tau \frac{1 - c_i}{c_i} (P \Sigma P^T)_{ii}, \, \epsilon \right), \quad \epsilon = 10^{-8}$$
-
-**Boundary Handling & Numerical Stability:**
-- **$c_i = 1.0$ (100% confidence):** $\Omega_{ii}$ is bounded below by $\epsilon = 10^{-8}$. This prevents the covariance matrix from becoming singular and ensures Black-Litterman does not discard the view via pseudo-inverse zeroing.
-- **$c_i = 0.0$ (0% confidence):** $\Omega_{ii} = 10^6$ (uninformative prior, minimal weight on view).
-- **$c_i \in (0.0, 1.0)$:** $\Omega_{ii}$ scales inversely with confidence.
-- `market_weights` and `risk_aversion` are accepted for API compatibility with the full numerical implied tilt calibration framework.
-
-```sql
-SELECT pgquant_bl_idzorek_omega(
-    ARRAY[0.5, 0.5],
-    ARRAY[0.04, 0.01, 0.01, 0.05],
-    2.0,
-    0.05,
-    ARRAY[1.0, -1.0],
-    ARRAY[0.5] -- 50% confidence in the view
-);
-```
-```text
-pgquant_bl_idzorek_omega
-{0.0035000000000000005}
-```
-**Returns**: `double precision[]` (A flattened KxK diagonal $\Omega$ matrix ready to be fed into `pgquant_black_litterman`).
-
-## Risk Parity (Equal Risk Contribution)
-
-Risk parity allocates capital such that the marginal risk contribution of each asset is equal, producing portfolios that are truly diversified by *risk* rather than by capital allocation.
-
-### `pgquant_risk_parity_optimize(cov_matrix FLOAT[])`
-
-Solves the strictly convex Equal Risk Contribution (ERC) formulation:
-
-$$\min_{x > 0} \left( \frac{1}{2} x^T \Sigma x - \sum_{i=1}^N \frac{1}{N} \ln x_i \right)$$
-
-Once optimal $x^*$ is found, the normalized portfolio weights are $w_i = x_i^* / \sum_{j=1}^N x_j^*$.
-
+### `pgquant_mv_optimize_unconstrained(returns DOUBLE PRECISION[], cov_matrix DOUBLE PRECISION[], risk_free_rate DOUBLE PRECISION, risk_aversion DOUBLE PRECISION)`
 - **Arguments:**
-  - `cov_matrix`: A flattened 1D array of the $N \times N$ covariance matrix (row-major).
-- **Returns:** A 1D array (`DOUBLE PRECISION[]`) containing the risk parity weights.
+  - `returns`: expected returns per asset, length `N`.
+  - `cov_matrix`: the flattened `N x N` covariance matrix, length `N * N`.
+  - `risk_free_rate`: the per-period risk-free rate, in the same units as the returns.
+  - `risk_aversion`: `lambda`, finite and greater than zero.
+- **Returns:** `DOUBLE PRECISION[]`, `N` weights.
+- **Example:** the query above returns `{0.789474, 0.842105}`.
 
-**How it works:** Internally, the optimizer uses **Cyclical Coordinate Descent (CCD)** (Griveau-Billion et al., 2013). Each asset's coordinate update has a closed-form quadratic root:
-$$x_i = \frac{-\sum_{j \ne i} \Sigma_{ij} x_j + \sqrt{\left(\sum_{j \ne i} \Sigma_{ij} x_j\right)^2 + 4 \Sigma_{ii} / N}}{2 \Sigma_{ii}}$$
-The solver checks each normalized risk contribution against 1/N with a relative tolerance of 1e-6. Nearly offsetting positions may require more iterations. If the bounded iteration budget cannot achieve that accuracy, the function raises a convergence error.
+The weights are not normalised, and they can be negative. That is not a bug: an unconstrained mean-variance portfolio holds the tangency portfolio plus a position in the risk-free asset, so the risky weights need not sum to one, and a negative weight means a short. The remaining `1 - sum(w)` is implicitly in cash. If you want weights that sum to one with no shorts, use the constrained version.
 
-```sql
--- 3-asset risk parity portfolio
-SELECT pgquant_risk_parity_optimize(
-    ARRAY[
-        0.04, 0.006, 0.002,
-        0.006, 0.09, 0.009,
-        0.002, 0.009, 0.01
-    ]
-);
--- Result: {0.2903909680407214,0.17740225798981965,0.5322067739694589}
+### `pgquant_mv_optimize_constrained(returns DOUBLE PRECISION[], cov_matrix DOUBLE PRECISION[], risk_free_rate DOUBLE PRECISION, risk_aversion DOUBLE PRECISION)`
+The same objective, solved as a quadratic program with two constraints added: weights sum to `1`, and no weight is negative.
+- **Arguments:** identical to the unconstrained version.
+- **Returns:** `DOUBLE PRECISION[]`, `N` non-negative weights summing to `1`.
+- **Example:**
+  ```sql
+  SELECT pgquant_mv_optimize_constrained(
+      ARRAY[0.10, 0.12]::double precision[],
+      ARRAY[0.04, 0.01, 0.01, 0.05]::double precision[],
+      0.02, 2.0
+  );
+  ```
+  The long-only constraint binds whenever the unconstrained answer wanted a short, so the two functions agree only when every unconstrained weight is already non-negative and the sum is one.
 
--- End-to-end: compute covariance from returns, then find risk parity weights
-WITH cov AS (
-    SELECT cov_matrix
-    FROM pgquant_sample_cov_matrix($$
-        SELECT symbol, date, ret
-        FROM (VALUES
-            ('A', DATE '2026-01-01',  0.01::double precision),
-            ('A', DATE '2026-01-02',  0.02),
-            ('A', DATE '2026-01-03', -0.01),
-            ('B', DATE '2026-01-01',  0.02),
-            ('B', DATE '2026-01-02',  0.01),
-            ('B', DATE '2026-01-03', -0.02)
-        ) AS returns(symbol, date, ret)
-    $$)
-)
-SELECT pgquant_risk_parity_optimize(cov_matrix) FROM cov;
--- Result: {0.5767679976384092,0.42323200236159075}
-```
+## Black-Litterman
 
-**Key properties:**
-- Higher-variance assets receive lower weights
-- Each asset contributes equally to total portfolio risk
-- For uncorrelated assets, weights are proportional to $1/\sigma_i$
-- The optimizer initializes from the inverse-volatility heuristic
+Mean-variance is only as good as its expected returns, and raw forecasts produce extreme, unstable weights. Black-Litterman starts from the market's own implied returns and tilts them with your views, weighted by how confident you are in each.
 
+The market equilibrium is `Pi = risk_aversion * Sigma * market_weights`: the returns that would make the market portfolio optimal. Views are rows of a `K x N` picking matrix `P` with expected values `Q`, and each view carries an uncertainty in `Omega`. The posterior blends the two:
 
-## Hierarchical Risk Parity (HRP)
+`E[R] = [(tau*Sigma)^-1 + P^T Omega^-1 P]^-1 * [(tau*Sigma)^-1 Pi + P^T Omega^-1 Q]`
 
-Hierarchical Risk Parity (López de Prado, 2016, *"Building Diversified Portfolios that Outperform Out of Sample"*, *Journal of Portfolio Management*) constructs a diversified risk allocation without inverting the covariance matrix.
+`tau` scales how much the prior is trusted relative to the views; `0.05` is the conventional starting point.
 
-### `pgquant_hrp_optimize(cov_matrix FLOAT[])`
-
-HRP takes the same row-major $N \times N$ covariance array as `pgquant_risk_parity_optimize` (`N >= 2`, length `>= 4`) and executes five steps:
-
-1. Compute the asset correlation matrix $\rho$ from $\Sigma$.
-2. Convert correlations into metric distances $d_{ij} = \sqrt{\frac{1}{2}(1 - \rho_{ij})}$.
-3. Run agglomerative hierarchical clustering with average linkage (UPGMA).
-4. Quasi-diagonalize the asset order from the dendrogram's leaf ordering so correlated assets sit adjacent to one another.
-5. Recursively bisect the ordered asset list, computing each half's inverse-variance portfolio variance $\text{Var}_L, \text{Var}_R$ and splitting weight with $\alpha = 1 - \frac{\text{Var}_L}{\text{Var}_L + \text{Var}_R}$.
-
+### `pgquant_black_litterman(market_weights DOUBLE PRECISION[], cov_matrix DOUBLE PRECISION[], risk_aversion DOUBLE PRECISION, tau DOUBLE PRECISION, p_matrix DOUBLE PRECISION[], q_vector DOUBLE PRECISION[], omega_matrix DOUBLE PRECISION[])`
 - **Arguments:**
-  - `cov_matrix`: A flattened 1D array of the $N \times N$ covariance matrix (row-major), symmetric with strictly positive diagonal and $N \ge 2$.
-- **Returns:** A 1D array (`DOUBLE PRECISION[]`) of non-negative portfolio weights summing to 1.0.
-- **Output ordering:** Although clustering reorders assets internally for quasi-diagonalization, the returned vector maps back to the original asset indices: `weights[i]` belongs to row and column `i` of the input `cov_matrix` (1-indexed in SQL).
+  - `market_weights`: capitalisation weights, length `N`.
+  - `cov_matrix`: flattened `N x N`.
+  - `risk_aversion`: `delta`, the same risk aversion used to back out the equilibrium returns.
+  - `tau`: the weight on the prior.
+  - `p_matrix`: the views matrix `P`, flattened row-major, length `K * N`.
+  - `q_vector`: the view returns, length `K`.
+  - `omega_matrix`: the view uncertainty `Omega`, flattened, length `K * K`.
+- **Returns:** `TABLE(expected_returns DOUBLE PRECISION[], posterior_covariance DOUBLE PRECISION[])`.
+- **Example:**
+  ```sql
+  SELECT * FROM pgquant_black_litterman(
+      ARRAY[0.6, 0.4]::double precision[],
+      ARRAY[0.04, 0.01, 0.01, 0.05]::double precision[],
+      2.5, 0.05,
+      ARRAY[1.0, 0.0]::double precision[],   -- one view, on the first asset only
+      ARRAY[0.08]::double precision[],       -- expecting 8% from it
+      ARRAY[0.0004]::double precision[]      -- and not very confident
+  );
+  ```
+  Feed `expected_returns` and `posterior_covariance` into `pgquant_mv_optimize_unconstrained` to get weights that respect the views.
 
-```sql
--- End-to-end: Ledoit-Wolf shrinkage covariance -> HRP weights
-WITH cov AS (
-    SELECT cov_matrix
-    FROM pgquant_shrinkage_cov_lw_matrix($$
-        SELECT symbol, date, ret
-        FROM (VALUES
-            ('A', DATE '2026-01-01',  0.02::double precision),
-            ('A', DATE '2026-01-02',  0.01),
-            ('A', DATE '2026-01-03', -0.015),
-            ('A', DATE '2026-01-04',  0.012),
-            ('B', DATE '2026-01-01',  0.03),
-            ('B', DATE '2026-01-02',  0.015),
-            ('B', DATE '2026-01-03', -0.02),
-            ('B', DATE '2026-01-04',  0.018),
-            ('C', DATE '2026-01-01', -0.005),
-            ('C', DATE '2026-01-02',  0.004),
-            ('C', DATE '2026-01-03',  0.006),
-            ('C', DATE '2026-01-04', -0.002)
-        ) AS returns(symbol, date, ret)
-    $$)
-)
-SELECT pgquant_hrp_optimize(cov_matrix) FROM cov;
-```
+### `pgquant_bl_idzorek_omega(market_weights DOUBLE PRECISION[], cov_matrix DOUBLE PRECISION[], risk_aversion DOUBLE PRECISION, tau DOUBLE PRECISION, p_matrix DOUBLE PRECISION[], view_confidences DOUBLE PRECISION[])`
+Builds the `Omega` matrix from per-view confidence instead of asking you for variances directly.
 
-**When HRP beats plain risk parity:** Plain Equal Risk Contribution (`pgquant_risk_parity_optimize`) balances individual asset risk contributions using the full covariance matrix, which effectively spreads risk equally across every asset even when several assets are near-duplicates (e.g., five tightly correlated tech stocks alongside one bond ETF) and can be sensitive to estimation error in ill-conditioned covariance matrices. HRP avoids matrix inversion altogether and treats correlated clusters as hierarchical units before splitting within each cluster, delivering more stable out-of-sample allocations when assets have strong sector/factor clustering or $N$ is large relative to history length $T$.
-
-
-## Portfolio Risk Decomposition & Attribution
-
-After constructing any portfolio (mean-variance, risk parity, or custom), this function decomposes total portfolio risk into per-asset contributions.
-
-### `pgquant_risk_decomposition(weights FLOAT[], cov_matrix FLOAT[])`
-
-For a portfolio with weights $w$ and covariance matrix $\Sigma$:
-
-| Metric | Formula | Interpretation |
-|--------|---------|----------------|
-| **Portfolio Volatility** | $\sigma_p = \sqrt{w^T \Sigma w}$ | Total portfolio risk |
-| **Marginal Risk Contribution (MRC)** | $\text{MRC}_i = \frac{(\Sigma w)_i}{\sigma_p}$ | How much an infinitesimal increase in $w_i$ increases $\sigma_p$ |
-| **Component Risk Contribution (CRC)** | $\text{CRC}_i = w_i \times \text{MRC}_i$ | Absolute contribution of asset $i$ to $\sigma_p$ |
-| **Percentage Contribution (PCT)** | $\text{PCT}_i = \frac{\text{CRC}_i}{\sigma_p}$ | Fraction of total risk attributable to asset $i$ |
-
-**Euler Identity:** By Euler's theorem for homogeneous functions, $\sum_i \text{CRC}_i = \sigma_p$ exactly.
-
+Each view gets `Omega_ii = max(tau * ((1 - c) / c) * (P_i Sigma P_i^T), 1e-8)`, where `c` is that view's confidence between `0` and `1`. The two boundaries are handled explicitly: a confidence of `0` gives `1e6`, which effectively removes the view, and a confidence of `1` is floored at `1e-8` rather than zero, because a zero would make the matrix singular.
 - **Arguments:**
-  - `weights`: A 1D array of portfolio weights (length $N$, must sum to 1.0).
-  - `cov_matrix`: A flattened 1D array of the $N \times N$ covariance matrix (row-major).
-- **Returns:** A set of rows with columns `(asset_index, weight, marginal_risk_contribution, component_risk_contribution, pct_risk_contribution, portfolio_volatility)`.
+  - `cov_matrix`, `tau`, `p_matrix`: as above.
+  - `view_confidences`: one value per view, in `[0, 1]`.
+  - `market_weights` and `risk_aversion` are accepted for signature compatibility with the full implied-tilt calibration and are not used by this closed form.
+- **Returns:** `DOUBLE PRECISION[]`, the flattened `K x K` matrix, ready for `pgquant_black_litterman`.
+- **Example:**
+  ```sql
+  SELECT pgquant_bl_idzorek_omega(
+      ARRAY[0.6, 0.4]::double precision[],
+      ARRAY[0.04, 0.01, 0.01, 0.05]::double precision[],
+      2.5, 0.05,
+      ARRAY[1.0, 0.0]::double precision[],
+      ARRAY[0.5]::double precision[]
+  );
+  ```
+  A confidence of `0.5` puts `Omega_ii` at `tau * 1 * P Sigma P^T`, which is the "half as uncertain as the prior" point.
 
-```sql
--- Basic 2-asset decomposition
-SELECT * FROM pgquant_risk_decomposition(
-    weights => ARRAY[0.6, 0.4],
-    cov_matrix => ARRAY[0.04, 0.015, 0.015, 0.09]
-) ORDER BY asset_index;
--- asset_index | weight | marginal_risk_contribution | component_risk_contribution | pct_risk_contribution | portfolio_volatility
--- 1 | 0.6 | 0.15811388300841897 | 0.09486832980505137 | 0.5 | 0.18973665961010275
--- 2 | 0.4 | 0.23717082451262847 | 0.09486832980505139 | 0.5000000000000001 | 0.18973665961010275
+## Risk-based allocation
 
--- Verify Euler identity
-SELECT
-    SUM(component_risk_contribution) AS sum_crc,
-    MAX(portfolio_volatility) AS port_vol
-FROM pgquant_risk_decomposition(
-    ARRAY[0.6, 0.4],
-    ARRAY[0.04, 0.015, 0.015, 0.09]
-);
--- sum_crc ≈ port_vol (exact equality to machine precision)
--- sum_crc: 0.18973665961010278; port_vol: 0.18973665961010275
+These two functions ignore expected returns entirely. They only ask how to spread risk, which makes them far more stable than an optimizer fed with noisy forecasts.
 
--- Verify risk parity produces equal contributions
-WITH rp AS (
-    SELECT pgquant_risk_parity_optimize(
-        ARRAY[0.04, 0.006, 0.002, 0.006, 0.09, 0.009, 0.002, 0.009, 0.01]
-    ) AS weights
-)
-SELECT * FROM pgquant_risk_decomposition(
-    (SELECT weights FROM rp),
-    ARRAY[0.04, 0.006, 0.002, 0.006, 0.09, 0.009, 0.002, 0.009, 0.01]
-) ORDER BY asset_index;
--- All pct_risk_contribution values should be ≈ 0.333 (1/3)
--- asset_index | weight | marginal_risk_contribution | component_risk_contribution | pct_risk_contribution | portfolio_volatility
--- 1 | 0.2903909680407214 | 0.12560639556680547 | 0.03647496280075042 | 0.33333333333333387 | 0.10942488840225108
--- 2 | 0.17740225798981965 | 0.20560596699306655 | 0.036474962800750334 | 0.3333333333333331 | 0.10942488840225108
--- 3 | 0.5322067739694589 | 0.06853532233102219 | 0.03647496280075034 | 0.33333333333333315 | 0.10942488840225108
+### `pgquant_risk_parity_optimize(cov_matrix DOUBLE PRECISION[])`
+Equal risk contribution: every asset contributes the same share of portfolio volatility. The solver minimises `0.5 * x^T Sigma x - sum(b_i * ln(x_i))` with `b_i = 1/N`, which is the standard convex reformulation, then normalises `w = x / sum(x)`.
+- **Arguments:** `cov_matrix`, flattened `N x N`.
+- **Returns:** `DOUBLE PRECISION[]`, `N` weights summing to `1`.
+- **Example:**
+  ```sql
+  SELECT pgquant_risk_parity_optimize(
+      ARRAY[0.04, 0.01, 0.01, 0.05]::double precision[]
+  );
+  ```
+  The result is solved by cyclical coordinate descent, so it is iterative rather than closed form; the weights are the fixed point, not an analytic expression.
 
--- Find concentrated risk positions
-SELECT asset_index, pct_risk_contribution
-FROM pgquant_risk_decomposition(
-    ARRAY[0.25, 0.25, 0.25, 0.25],
-    ARRAY[0.04, 0.01, 0.005, 0.002,
-          0.01, 0.09, 0.008, 0.003,
-          0.005, 0.008, 0.01, 0.002,
-          0.002, 0.003, 0.002, 0.0064]
-)
-WHERE pct_risk_contribution > 0.30
-ORDER BY pct_risk_contribution DESC, asset_index;
--- asset_index | pct_risk_contribution
--- 2 | 0.5377906976744187
-```
+### `pgquant_hrp_optimize(cov_matrix DOUBLE PRECISION[])`
+Hierarchical risk parity, following López de Prado (2016). It clusters assets by correlation distance `d_ij = sqrt(0.5 * (1 - rho_ij))`, reorders them so similar assets sit together, then splits the ordered list in half repeatedly, allocating between the two halves in inverse proportion to their variance.
+- **Arguments:** `cov_matrix`, flattened `N x N`, symmetric with a strictly positive diagonal.
+- **Returns:** `DOUBLE PRECISION[]`, `N` weights in the input order, summing to `1`.
+- **Example:**
+  ```sql
+  SELECT pgquant_hrp_optimize(
+      ARRAY[0.04, 0.01, 0.01, 0.05]::double precision[]
+  );
+  ```
+  Unlike risk parity, HRP never inverts the covariance matrix, which is why it stays usable when the matrix is nearly singular.
+
+## Risk decomposition
+
+Once you have weights, this tells you where the risk actually comes from.
+
+For weights `w` and covariance `Sigma`, portfolio volatility is `sigma_p = sqrt(w^T Sigma w)`. Each asset's **marginal** contribution is `(Sigma w)_i / sigma_p`, the change in volatility from a small increase in that weight; its **component** contribution is `w_i` times that; and the **percentage** contribution is the component divided by `sigma_p`.
+
+By Euler's theorem the component contributions sum to the portfolio volatility exactly, and the percentage contributions sum to `1`. That is the check to run when a decomposition looks wrong.
+
+### `pgquant_risk_decomposition(weights DOUBLE PRECISION[], cov_matrix DOUBLE PRECISION[])`
+- **Arguments:**
+  - `weights`: `N` portfolio weights, intended to sum to `1`.
+  - `cov_matrix`: flattened `N x N`.
+- **Returns:** `TABLE(asset_index INT, weight DOUBLE PRECISION, marginal_risk_contribution DOUBLE PRECISION, component_risk_contribution DOUBLE PRECISION, pct_risk_contribution DOUBLE PRECISION, portfolio_volatility DOUBLE PRECISION)`, one row per asset, with the same `portfolio_volatility` repeated on each row.
+- **Example:**
+  ```sql
+  SELECT * FROM pgquant_risk_decomposition(
+      ARRAY[0.5, 0.5]::double precision[],
+      ARRAY[0.04, 0.01, 0.01, 0.05]::double precision[]
+  );
+  ```
+  `asset_index` is `1`-based. With equal weights, the higher-variance asset carries the larger `pct_risk_contribution`, and the two percentages add to `1`.
+
+## Errors
+
+Both mean-variance functions reject an empty `returns` array, a covariance array whose length is not `N * N`, and a risk aversion that is not finite and strictly positive. The unconstrained version also rejects a non-finite risk-free rate, and reports an error if the pseudo-inverse cannot be computed.
+
+`pgquant_risk_parity_optimize` rejects an empty covariance matrix, and `pgquant_hrp_optimize` requires a symmetric matrix with a positive diagonal; a cluster with non-positive variance raises an error rather than producing `NaN` weights.
+
+`pgquant_black_litterman` expects `P` to be `K * N`, `Q` to be `K` and `Omega` to be `K * K`, all consistent with the number of views.

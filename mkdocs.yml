@@ -1,0 +1,90 @@
+site_name: pgQuant
+site_description: The quant toolkit Postgres never had
+site_url: https://pranshu05.github.io/pgQuant/
+repo_url: https://github.com/pranshu05/pgQuant
+repo_name: pranshu05/pgQuant
+edit_uri: edit/main/docs/
+copyright: MIT licensed.
+
+docs_dir: docs
+site_dir: site
+
+theme:
+  name: material
+  language: en
+  custom_dir: overrides
+  logo: assets/logo.png
+  favicon: assets/favicon.png
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.instant
+    - navigation.tracking
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - content.code.copy
+    - search.suggest
+    - search.highlight
+    - toc.follow
+  icon:
+    repo: fontawesome/brands/github
+
+nav:
+  - Overview: index.md
+  - Modules:
+      - Returns: returns.md
+      - Risk: risk.md
+      - Volatility: volatility.md
+      - Covariance: covariance.md
+      - Factors: factors.md
+      - Optimization: optimization.md
+      - Derivatives: derivatives.md
+
+extra:
+  # Set by the docs workflow from the latest v* git tag, so the banner always
+  # names the version that was actually released. Falls back to a dev marker.
+  version: !ENV [PGQUANT_VERSION, "dev"]
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.arithmatex:
+      generic: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+
+extra_css:
+  - stylesheets/extra.css
+
+extra_javascript:
+  - javascripts/mathjax.js
+  - https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js
+
+watch:
+  - overrides

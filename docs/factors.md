@@ -1,192 +1,145 @@
-# Factor Construction
+# Factors
 
-This module provides infrastructure to construct custom financial factors (like the Fama-French factors) directly within PostgreSQL. All functions here are also available under the `pgq_` prefix (e.g. `pgquant_portfolio_sort` / `pgq_portfolio_sort`); the `pgquant_` names are canonical.
+Factor construction answers a different question from the rest of the library. Instead of measuring one series, it builds a series out of a cross-section: sort stocks by a characteristic, form portfolios, and take the spread between portfolios as a return you can regress on.
+
+This module does both halves. `pgquant_portfolio_sort` turns a characteristic into buckets. The `construct_*` functions turn a bucketed panel into the standard Fama-French style spreads: SMB (small minus big), HML (high minus low book-to-market), and WML (winners minus losers). `pgquant_factor_regression` then fits an asset's returns against those factors.
+
+All functions here also exist under the `pgq_` prefix. The `pgquant_` names are the documented ones.
+
+## Sorting a cross-section into buckets
+
+A cross-sectional sort ranks every symbol on a given date by some number (market cap, book-to-market, past return) and cuts the ranking into buckets. Do that on every date and you have, for each date, a bucket label per symbol.
+
+Two conventions to know before you use the output:
+
+- Buckets are numbered from `1`, and `1` holds the **lowest** characteristic values. A size sort with two buckets puts the smallest companies in bucket 1.
+- Ties are broken by symbol, so the ordering is total and the same input always produces the same buckets. Without that, which of two tied names lands in the top bucket would depend on row order.
+
+If the cross-section has fewer symbols than you asked for buckets, the bucket count is capped at the number of symbols, so you never get empty buckets.
 
 ### `pgquant_portfolio_sort(query TEXT, num_buckets INT)`
-Sorts and buckets stocks cross-sectionally for each date based on a characteristic value. This is the foundational plumbing for constructing Long-Short portfolios.
-
 - **Arguments:**
-  - `query`: A SQL query returning exactly `(symbol TEXT, date DATE, characteristic_value DOUBLE PRECISION or NUMERIC)`.
-  - `num_buckets`: The number of quantiles to divide the cross-section into (e.g. 2 for median split, 5 for quintiles, 10 for deciles).
-- **Returns:** A flattened table with columns `(symbol TEXT, date DATE, bucket INT)`.
-- **Input validation:** Characteristic values must be finite. NaN and positive or negative infinity raise a descriptive PostgreSQL error.
-- **Note:** Bucket 1 contains the lowest characteristic values. For each date, the effective number of buckets is the smaller of `num_buckets` and the number of available assets.
+  - `query`: a SQL query returning `(symbol TEXT, date DATE, characteristic_value DOUBLE PRECISION or NUMERIC)`.
+  - `num_buckets`: the number of buckets per date, at least `1`. `2` gives a median split, `5` quintiles, `10` deciles.
+- **Returns:** `TABLE(symbol TEXT, date DATE, bucket INT)`.
 - **Example:**
   ```sql
   SELECT * FROM pgquant_portfolio_sort(
-    $$
-      SELECT symbol, DATE '2026-01-01', market_cap
-      FROM (VALUES ('A', 10.0::double precision), ('B', 20.0),
-                   ('C', 30.0), ('D', 40.0)) AS stocks(symbol, market_cap)
-    $$,
-    2
+      $$SELECT symbol, date, simple_return FROM rets$$, 2
   ) ORDER BY date, bucket, symbol;
   ```
-  ```text
-  symbol | date       | bucket
-  A      | 2026-01-01 | 1
-  B      | 2026-01-01 | 1
-  C      | 2026-01-01 | 2
-  D      | 2026-01-01 | 2
-  ```
+  With two buckets and three symbols, one bucket holds two names and the other holds one. Bucket sizes differ by at most one whenever the cross-section does not divide evenly.
+
+Characteristic values must be finite. `NaN` and the infinities raise an error rather than being sorted to one end.
+
+## Building the spreads
+
+The classic Fama-French construction is a double sort: first split by size, then split by value within each size group, which gives six portfolios (small and big, crossed with growth, neutral and value). Each portfolio's return is the weighted average of its members' returns. The factor is then the difference between the two sides:
+
+- **SMB** = the average return of the small portfolios minus the average of the big ones, averaged across the value buckets that exist that day.
+- **HML** = the average of the value portfolios (bucket 3) minus the average of the growth portfolios (bucket 1), across both size groups.
+- **WML** = the average of the winner portfolios (momentum bucket 3) minus the average of the loser portfolios (bucket 1).
+
+The input to all four functions is a panel you have already bucketed, with one row per symbol and date:
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `symbol` | `TEXT` | The instrument |
+| `date` | `DATE` | The observation date |
+| `return` | `DOUBLE PRECISION` or `NUMERIC` | The period's return |
+| `size_bucket` | `INT` | `1` small, `2` big |
+| `btm_bucket` | `INT` | `1` growth, `2` neutral, `3` value. For WML this column carries the momentum bucket, `1` losers, `2` neutral, `3` winners |
+| `weight` | `DOUBLE PRECISION` or `NUMERIC` | The weight within the portfolio, usually market cap. A portfolio's return is `sum(return * weight) / sum(weight)` |
+
+A date only produces a factor if both legs exist. If nothing is in the small group that day, SMB is undefined for that date, and the function says so in one of two ways: `pgquant_construct_smb`, `_hml` and `_wml` **omit** the date, while `pgquant_construct_ff_factors` keeps every date and returns **NULL** for the factor that could not be computed.
+
+```sql
+-- A panel already carrying a size bucket and a value bucket per symbol-date.
+SELECT * FROM pgquant_construct_ff_factors(
+    $$SELECT symbol, date, ret, size_bucket, btm_bucket, weight FROM ff_panel$$
+) ORDER BY date;
+```
+
+Reading the output: each row is one date's factor return in the same units as the input returns. A daily `smb_return` of `0.001` means small companies outperformed large ones by ten basis points that day.
 
 ### `pgquant_construct_smb(query TEXT)`
-Constructs the Fama-French SMB (Small Minus Big) factor return from a double-sort panel (Size and Book-to-Market). 
-
-- **Arguments:**
-  - `query`: A SQL query returning exactly `(symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC, size_bucket INT, btm_bucket INT, weight DOUBLE PRECISION or NUMERIC)`.
-    - `size_bucket`: 1 (Small) or 2 (Big).
-    - `btm_bucket`: 1 (Growth), 2 (Neutral), or 3 (Value).
-    - `weight`: The weight of the asset in the bucket (e.g. market cap for value-weighted, or `1.0` for equal-weighted).
-- **Returns:** A table of `(date DATE, smb_return DOUBLE PRECISION)`.
-- **Missing legs:** Dates without either the small or big leg are omitted.
+- **Arguments:** `query`, the six-column panel above.
+- **Returns:** `TABLE(date DATE, smb_return DOUBLE PRECISION)`, dates with both legs only.
 - **Example:**
   ```sql
-  SELECT * FROM pgquant_construct_smb($$
-    SELECT symbol, DATE '2026-01-01', ret, size_bucket, btm_bucket, 1.0::double precision
-    FROM (VALUES
-      ('A', 0.02::double precision, 1, 1),
-      ('B', 0.05, 1, 2),
-      ('C', 0.10, 1, 3),
-      ('D', 0.01, 2, 1),
-      ('E', 0.04, 2, 2),
-      ('F', 0.08, 2, 3)
-    ) AS panel(symbol, ret, size_bucket, btm_bucket)
-  $$);
-  ```
-  ```text
-  date       | smb_return
-  2026-01-01 | 0.013333333333333336
+  SELECT * FROM pgquant_construct_smb(
+      $$SELECT symbol, date, ret, size_bucket, btm_bucket, weight FROM ff_panel$$
+  ) ORDER BY date;
   ```
 
 ### `pgquant_construct_hml(query TEXT)`
-Constructs the Fama-French HML (High Minus Low) factor return. It uses the exact same input query structure as `pgquant_construct_smb` but outputs the HML portfolio return.
-
-- **Arguments:** Same as `pgquant_construct_smb`.
-- **Returns:** A table of `(date DATE, hml_return DOUBLE PRECISION)`.
-- **Missing legs:** Dates without either the value or growth leg are omitted.
+- **Arguments:** the same panel.
+- **Returns:** `TABLE(date DATE, hml_return DOUBLE PRECISION)`, dates with both value and growth legs only.
 - **Example:**
   ```sql
-  SELECT * FROM pgquant_construct_hml($$
-    SELECT symbol, DATE '2026-01-01', ret, size_bucket, btm_bucket, 1.0::double precision
-    FROM (VALUES
-      ('A', 0.02::double precision, 1, 1),
-      ('B', 0.05, 1, 2),
-      ('C', 0.10, 1, 3),
-      ('D', 0.01, 2, 1),
-      ('E', 0.04, 2, 2),
-      ('F', 0.08, 2, 3)
-    ) AS panel(symbol, ret, size_bucket, btm_bucket)
-  $$);
-  ```
-  ```text
-  date       | hml_return
-  2026-01-01 | 0.075
+  SELECT * FROM pgquant_construct_hml(
+      $$SELECT symbol, date, ret, size_bucket, btm_bucket, weight FROM ff_panel$$
+  ) ORDER BY date;
   ```
 
 ### `pgquant_construct_wml(query TEXT)`
-Constructs the WML (Winners Minus Losers) momentum factor return. Similar to SMB and HML, it operates on a double-sort panel (Size and Momentum).
-
-- **Arguments:**
-  - `query`: A SQL query returning exactly `(symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC, size_bucket INT, mom_bucket INT, weight DOUBLE PRECISION or NUMERIC)`.
-    - `size_bucket`: 1 (Small) or 2 (Big).
-    - `mom_bucket`: 1 (Losers), 2 (Neutral), or 3 (Winners).
-    - `weight`: The weight of the asset in the bucket (e.g. market cap for value-weighted, or `1.0` for equal-weighted).
-- **Returns:** A table of `(date DATE, wml_return DOUBLE PRECISION)`.
-- **Missing legs:** Dates without either the winner or loser leg are omitted.
+- **Arguments:** the same panel, with the momentum bucket in the fifth column.
+- **Returns:** `TABLE(date DATE, wml_return DOUBLE PRECISION)`, dates with both winner and loser legs only.
 - **Example:**
   ```sql
-  SELECT * FROM pgquant_construct_wml($$
-    SELECT symbol, DATE '2026-01-01', ret, size_bucket, mom_bucket, 1.0::double precision
-    FROM (VALUES
-      ('A', 0.02::double precision, 1, 1),
-      ('B', 0.05, 1, 2),
-      ('C', 0.10, 1, 3),
-      ('D', 0.01, 2, 1),
-      ('E', 0.04, 2, 2),
-      ('F', 0.08, 2, 3)
-    ) AS panel(symbol, ret, size_bucket, mom_bucket)
-  $$);
-  ```
-  ```text
-  date       | wml_return
-  2026-01-01 | 0.075
+  SELECT * FROM pgquant_construct_wml(
+      $$SELECT symbol, date, ret, size_bucket, mom_bucket, weight FROM ff_panel$$
+  ) ORDER BY date;
   ```
 
 ### `pgquant_construct_ff_factors(query TEXT)`
-Constructs SMB and HML factor returns in a single pass.
+SMB and HML in one pass over the panel, which is cheaper than calling the two separately.
+- **Arguments:** the same panel.
+- **Returns:** `TABLE(date DATE, smb_return DOUBLE PRECISION, hml_return DOUBLE PRECISION)`, every input date, with `NULL` where a leg was missing.
+- **Example:** above.
 
-- **Arguments:** Same as `pgquant_construct_smb`.
-- **Returns:** A table of `(date DATE, smb_return DOUBLE PRECISION, hml_return DOUBLE PRECISION)`.
-- **Missing legs:** Every input date is preserved. Each factor is calculated independently and returned as `NULL` when either of its opposing legs is unavailable, including when both factors are unavailable.
+## Regressing returns on factors
 
-For all factor construction functions, available portfolio buckets are averaged using the existing methodology. A leg is unavailable when none of its constituent buckets has positive total weight. A genuine zero portfolio return is valid and is not treated as missing.
+The regression is ordinary least squares with an intercept:
+
+`asset_return_t = alpha + beta_1 * factor_1_t + ... + beta_K * factor_K_t + error_t`
+
+The intercept is the alpha: the average return left unexplained by the factors. A `t_stat` beyond about 2 is the usual informal bar for "this coefficient is probably not zero", and `p_value` is the two-sided test for the same thing.
+
+The factor matrix is passed as one flat array, laid out row by row: observation `t` occupies positions `t*K` to `t*K + K - 1`, aligned with `asset_returns[t]`. It is the same flattening the covariance matrices use, so a `T x K` matrix becomes a `T*K` array with no transposition.
 
 ### `pgquant_factor_regression(asset_returns DOUBLE PRECISION[], factor_returns DOUBLE PRECISION[], n_factors INT)`
-Runs an ordinary least squares (OLS) regression with an intercept on `asset_returns` against a flattened row-major `T x K` matrix `factor_returns` (`K = n_factors`), returning factor alpha (`intercept`), factor loadings (`factor_1` through `factor_K`), standard errors, t-statistics, and two-sided Student-t p-values with `T - K - 1` degrees of freedom.
-
 - **Arguments:**
-  - `asset_returns`: Array of `T` asset or portfolio returns (aligned by date).
-  - `factor_returns`: Flattened row-major `T x K` matrix of factor returns, with row `t` aligned to `asset_returns[t]`.
-  - `n_factors`: Number of factors `K >= 1`. Requires `T > K + 1` so the regression is identified, `factor_returns.len() = T * K`, finite inputs, and a full-rank design matrix.
-- **Returns:** A table with columns `(term TEXT, estimate DOUBLE PRECISION, std_error DOUBLE PRECISION, t_stat DOUBLE PRECISION, p_value DOUBLE PRECISION)` for `intercept` followed by `factor_1` .. `factor_K`.
+  - `asset_returns`: the series being explained, length `T`.
+  - `factor_returns`: the `T x K` factor matrix flattened row-major, length `T * K`.
+  - `n_factors`: `K`, at least `1`.
+- **Returns:** `TABLE(term TEXT, estimate DOUBLE PRECISION, std_error DOUBLE PRECISION, t_stat DOUBLE PRECISION, p_value DOUBLE PRECISION)`, one row for `intercept` followed by `factor_1` to `factor_K`.
+- **Example:**
+  ```sql
+  SELECT * FROM pgquant_factor_regression(
+      ARRAY[0.010, -0.004, 0.007, 0.002, -0.006, 0.003]::double precision[],
+      ARRAY[0.008, -0.003, 0.005, 0.001, -0.005, 0.002]::double precision[],
+      1
+  );
+  ```
+  Six observations and one factor gives two rows: the intercept and `factor_1`. Read `factor_1.estimate` as the asset's sensitivity to the factor, and the intercept as the return that sensitivity does not explain.
 
 ### `pgquant_factor_regression_stats(asset_returns DOUBLE PRECISION[], factor_returns DOUBLE PRECISION[], n_factors INT)`
-Returns goodness-of-fit summary statistics for the same OLS factor regression specification.
-
-- **Arguments:** Same as `pgquant_factor_regression`.
-- **Returns:** A single-row table with columns `(n_obs INT, r_squared DOUBLE PRECISION, adj_r_squared DOUBLE PRECISION, residual_std_error DOUBLE PRECISION)`.
-
-- **Runnable Example (regressing a portfolio on `pgquant_construct_ff_factors` output):**
+The same fit, reported as fit quality instead of coefficients.
+- **Arguments:** identical to the regression above, and it must be the same specification.
+- **Returns:** `TABLE(n_obs INT, r_squared DOUBLE PRECISION, adj_r_squared DOUBLE PRECISION, residual_std_error DOUBLE PRECISION)`.
+- **Example:**
   ```sql
-  WITH ff AS (
-    SELECT date, smb_return, hml_return
-    FROM pgquant_construct_ff_factors($$
-      SELECT symbol, date::date, ret, size_bucket, btm_bucket, 1.0::double precision
-      FROM (VALUES
-        ('A', '2026-01-01',  0.02::double precision, 1, 1), ('B', '2026-01-01',  0.05, 1, 2),
-        ('C', '2026-01-01',  0.10, 1, 3), ('D', '2026-01-01',  0.01, 2, 1),
-        ('E', '2026-01-01',  0.04, 2, 2), ('F', '2026-01-01',  0.08, 2, 3),
-        ('A', '2026-01-02', -0.01, 1, 1), ('B', '2026-01-02',  0.01, 1, 2),
-        ('C', '2026-01-02',  0.03, 1, 3), ('D', '2026-01-02',  0.02, 2, 1),
-        ('E', '2026-01-02',  0.03, 2, 2), ('F', '2026-01-02',  0.04, 2, 3),
-        ('A', '2026-01-03',  0.03, 1, 1), ('B', '2026-01-03',  0.05, 1, 2),
-        ('C', '2026-01-03',  0.01, 1, 3), ('D', '2026-01-03', -0.02, 2, 1),
-        ('E', '2026-01-03',  0.00, 2, 2), ('F', '2026-01-03', -0.04, 2, 3),
-        ('A', '2026-01-04',  0.00, 1, 1), ('B', '2026-01-04',  0.02, 1, 2),
-        ('C', '2026-01-04',  0.04, 1, 3), ('D', '2026-01-04',  0.01, 2, 1),
-        ('E', '2026-01-04',  0.02, 2, 2), ('F', '2026-01-04',  0.06, 2, 3),
-        ('A', '2026-01-05', -0.03, 1, 1), ('B', '2026-01-05',  0.00, 1, 2),
-        ('C', '2026-01-05',  0.00, 1, 3), ('D', '2026-01-05', -0.01, 2, 1),
-        ('E', '2026-01-05', -0.02, 2, 2), ('F', '2026-01-05', -0.03, 2, 3)
-      ) AS panel(symbol, date, ret, size_bucket, btm_bucket)
-    $$)
-  ),
-  portfolio_returns(date, ret) AS (
-    VALUES
-      (DATE '2026-01-01', 0.045::double precision),
-      (DATE '2026-01-02', -0.002),
-      (DATE '2026-01-03', 0.038),
-      (DATE '2026-01-04', 0.018),
-      (DATE '2026-01-05', 0.009)
-  ),
-  aligned AS (
-    SELECT p.date, p.ret, ff.smb_return, ff.hml_return
-    FROM portfolio_returns p
-    JOIN ff ON ff.date = p.date
-    WHERE ff.smb_return IS NOT NULL
-      AND ff.hml_return IS NOT NULL
-  ),
-  asset_vec AS (
-    SELECT array_agg(ret ORDER BY date) AS asset_rets FROM aligned
-  ),
-  factor_vec AS (
-    SELECT array_agg(f.val ORDER BY a.date, f.k) AS factor_rets
-    FROM aligned a,
-    LATERAL (VALUES (1, a.smb_return), (2, a.hml_return)) AS f(k, val)
-  )
-  SELECT r.*
-  FROM asset_vec, factor_vec,
-  LATERAL pgquant_factor_regression(asset_vec.asset_rets, factor_vec.factor_rets, 2) r;
+  SELECT * FROM pgquant_factor_regression_stats(
+      ARRAY[0.010, -0.004, 0.007, 0.002, -0.006, 0.003]::double precision[],
+      ARRAY[0.008, -0.003, 0.005, 0.001, -0.005, 0.002]::double precision[],
+      1
+  );
   ```
-  You can pass the same `asset_rets` and `factor_rets` into `pgquant_factor_regression_stats(..., 2)` to inspect `n_obs`, `r_squared`, `adj_r_squared`, and `residual_std_error`.
+  `r_squared` is the share of variance the factors explain. `adj_r_squared` charges for the number of factors, which is the one to compare across specifications with different `K`.
+
+## Errors
+
+`pgquant_portfolio_sort` rejects a bucket count below `1` and any non-finite characteristic value.
+
+The regression needs `T > K + 1`: strictly more observations than parameters, intercept included. Fewer raises an error rather than returning a fit with no residual degrees of freedom. `n_factors` below `1` is rejected, and the length of `factor_returns` must be exactly `T * K`.
