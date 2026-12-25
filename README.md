@@ -164,7 +164,7 @@ Every function is exported under both the `pgquant_` and the `pgq_` prefix (`pgq
 
 Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers the workflow: discuss larger changes in an issue first, add both Rust unit tests and `#[pg_test]` integration tests, and update `docs/` alongside the code. The [Code of Conduct](CODE_OF_CONDUCT.md) applies to all project spaces.
 
-pgQuant is a [KWoC](https://kwoc.kossiitkgp.org/) 2026 project. If you want an issue, comment on it and wait for it to be assigned before you start; keep one open issue at a time, including during KWoC.
+If you want an issue, comment on it and wait for it to be assigned before you start; keep one open issue at a time.
 
 ## Community
 

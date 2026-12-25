@@ -16,7 +16,7 @@ Thank you for your interest in contributing to `pgQuant`! This project brings qu
 
 ## Claiming an issue
 
-Before starting work, comment on the issue to ask a maintainer to assign it to you. Keep only one open issue assigned to you at a time, including during KWoC. If you're stuck or need to drop the issue, let the maintainers know in the issue thread so they can help or free it up for someone else.
+Before starting work, comment on the issue to ask a maintainer to assign it to you. Keep only one open issue assigned to you at a time. If you're stuck or need to drop the issue, let the maintainers know in the issue thread so they can help or free it up for someone else.
 
 ## Getting help
 

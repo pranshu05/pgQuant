@@ -87,4 +87,4 @@ Every function is exported under both the `pgquant_` and the `pgq_` prefix (`pgq
 - Source, issues and discussions: [github.com/pranshu05/pgQuant](https://github.com/pranshu05/pgQuant)
 - Releases and pre-compiled binaries: [github.com/pranshu05/pgQuant/releases](https://github.com/pranshu05/pgQuant/releases)
 - Discord, for questions and help with an issue: [discord.gg/Nnq4js8MYW](https://discord.gg/Nnq4js8MYW)
-- pgQuant is a [KWoC 2026](https://kwoc.kossiitkgp.org/) project
+- Contributing guide: [CONTRIBUTING.md](https://github.com/pranshu05/pgQuant/blob/main/CONTRIBUTING.md)

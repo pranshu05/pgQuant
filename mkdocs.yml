@@ -4,7 +4,7 @@ site_url: https://pranshu05.github.io/pgQuant/
 repo_url: https://github.com/pranshu05/pgQuant
 repo_name: pranshu05/pgQuant
 edit_uri: edit/main/docs/
-copyright: MIT licensed. pgQuant is a KWoC 2026 project.
+copyright: MIT licensed.
 
 docs_dir: docs
 site_dir: site
