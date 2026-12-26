@@ -1,40 +1,78 @@
 name: Release pgQuant
 
 on:
-    push:
-        branches:
-            - main
-        paths:
-            - "Cargo.toml"
-            - "src/**"
-            - ".github/workflows/**"
+    workflow_call:
 
 jobs:
-    build-and-release:
+    version:
         runs-on: ubuntu-22.04
         permissions:
-            contents: write
+            contents: read
+        outputs:
+            version: ${{ steps.get_version.outputs.version }}
         steps:
-            - name: Checkout repository
+            - name: Checkout tested commit
               uses: actions/checkout@v4
+              with:
+                  ref: ${{ github.sha }}
 
             - name: Extract version from Cargo.toml
               id: get_version
               run: |
                   VERSION=$(grep '^version =' Cargo.toml | head -n 1 | awk -F'"' '{print $2}')
-                  echo "VERSION=$VERSION" >> $GITHUB_ENV
-                  echo "Extracted version: $VERSION"
+                  test -n "$VERSION"
+                  echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-            - name: Check if Release exists
+    build-and-release:
+        needs: version
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        runs-on: ubuntu-22.04
+        permissions:
+            contents: write
+        concurrency:
+            group: pgquant-release-${{ needs.version.outputs.version }}
+            cancel-in-progress: false
+        env:
+            VERSION: ${{ needs.version.outputs.version }}
+        steps:
+            - name: Checkout tested commit
+              uses: actions/checkout@v4
+              with:
+                  ref: ${{ github.sha }}
+
+            - name: Check if release tag or release exists
               id: check_release
               env:
                   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
               run: |
-                  if gh release view "v$VERSION" > /dev/null 2>&1; then
-                    echo "Release v$VERSION already exists. Skipping build."
-                    echo "SKIP_RELEASE=true" >> $GITHUB_ENV
+                  TAG="v$VERSION"
+                  REASON=""
+
+                  if git ls-remote --exit-code --refs origin "refs/tags/$TAG" > /dev/null; then
+                    REASON="Tag $TAG already exists."
                   else
-                    echo "SKIP_RELEASE=false" >> $GITHUB_ENV
+                    STATUS=$?
+                    if [ "$STATUS" -ne 2 ]; then
+                      echo "Unable to verify remote tag $TAG."
+                      exit "$STATUS"
+                    fi
+
+                    if ! RELEASE_TAGS=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name'); then
+                      echo "Unable to verify existing releases."
+                      exit 1
+                    fi
+
+                    if grep -Fxq -- "$TAG" <<< "$RELEASE_TAGS"; then
+                      REASON="Release $TAG already exists."
+                    fi
+                  fi
+
+                  if [ -n "$REASON" ]; then
+                    echo "$REASON Skipping release."
+                    echo "SKIP_RELEASE=true" >> "$GITHUB_ENV"
+                    printf '### Release skipped\n\n%s\n' "$REASON" >> "$GITHUB_STEP_SUMMARY"
+                  else
+                    echo "SKIP_RELEASE=false" >> "$GITHUB_ENV"
                   fi
 
             - name: Install Rust
@@ -96,6 +134,7 @@ jobs:
               uses: softprops/action-gh-release@v2
               with:
                   tag_name: v${{ env.VERSION }}
+                  target_commitish: ${{ github.sha }}
                   name: pgQuant v${{ env.VERSION }}
                   files: pgquant-v${{ env.VERSION }}-*-linux-amd64.zip
                   generate_release_notes: true

@@ -4,7 +4,7 @@
   <p><strong>The quant toolkit Postgres never had</strong></p>
 
   [![Release](https://img.shields.io/github/v/release/pranshu05/pgQuant?style=flat-square)](https://github.com/pranshu05/pgQuant/releases)
-  [![Build Status](https://img.shields.io/github/actions/workflow/status/pranshu05/pgQuant/release.yml?branch=main&style=flat-square)](https://github.com/pranshu05/pgQuant/actions)
+  [![Build Status](https://img.shields.io/github/actions/workflow/status/pranshu05/pgQuant/ci.yml?branch=main&style=flat-square)](https://github.com/pranshu05/pgQuant/actions)
   [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15%20%7C%2016%20%7C%2017%20%7C%2018-336791?style=flat-square&logo=postgresql)](https://postgresql.org)
   [![Rust](https://img.shields.io/badge/Rust-stable-black?style=flat-square&logo=rust)](https://rust-lang.org)
   [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](https://opensource.org/licenses/MIT)
