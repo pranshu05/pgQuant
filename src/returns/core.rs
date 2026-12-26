@@ -32,7 +32,14 @@ pub fn compute_log_return(p_t: f64, p_t_minus_1: f64) -> Result<f64, PriceError>
         return Err(PriceError::InvalidPreviousPrice);
     }
 
-    Ok((p_t / p_t_minus_1).ln())
+    let relative_change = (p_t - p_t_minus_1) / p_t_minus_1;
+    let log_return = if relative_change.is_finite() && relative_change > -1.0 {
+        relative_change.ln_1p()
+    } else {
+        p_t.ln() - p_t_minus_1.ln()
+    };
+
+    Ok(log_return)
 }
 
 /// Standalone mathematical computation for simple return of a single period.
@@ -287,6 +294,19 @@ mod unit_tests {
         let ret = compute_log_return(105.0, 100.0).unwrap();
         assert!((ret - 0.048790164169).abs() < 1e-6);
     }
+    #[test]
+    fn test_compute_log_return_extreme_prices() {
+        let expected = 1e308_f64.ln() - 1e-308_f64.ln();
+
+        let large_to_small = compute_log_return(1e308, 1e-308).unwrap();
+        let small_to_large = compute_log_return(1e-308, 1e308).unwrap();
+
+        assert!(large_to_small.is_finite());
+        assert!((large_to_small - expected).abs() < 1e-12);
+
+        assert!(small_to_large.is_finite());
+        assert!((small_to_large + expected).abs() < 1e-12);
+    }
 
     #[test]
     fn test_compute_simple_return() {
@@ -343,7 +363,6 @@ mod unit_tests {
         let result = compute_cumulative_simple_return(&[-1.01]);
         assert!(result.is_err());
     }
-
     #[test]
     fn test_cumulative_simple_rejects_invalid_sequences() {
         for returns in [[-2.0, -2.0], [0.1, -2.0], [-1.0, -2.0]] {
@@ -380,6 +399,36 @@ mod tests {
     fn test_pgquant_log_return() {
         let ret = pgquant_log_return(105.0, 100.0);
         assert!((ret - 0.048790164169).abs() < 1e-6);
+    }
+    #[pg_test]
+    fn test_pgquant_log_returns_extreme_prices() {
+        Spi::run(
+            "CREATE TEMP TABLE test_extreme_prices (
+                symbol text,
+                date date,
+                price double precision
+            );",
+        )
+        .unwrap();
+
+        Spi::run(
+            "INSERT INTO test_extreme_prices VALUES
+                ('TEST', '2026-01-01', 1e-308),
+                ('TEST', '2026-01-02', 1e308),
+                ('TEST', '2026-01-03', 1e-308);",
+        )
+        .unwrap();
+
+        let results: Vec<_> =
+            pgquant_log_returns("SELECT symbol, date, price FROM test_extreme_prices").collect();
+
+        let expected = 1e308_f64.ln() - 1e-308_f64.ln();
+
+        assert_eq!(results.len(), 2);
+        assert!(results[0].2.is_finite());
+        assert!((results[0].2 - expected).abs() < 1e-12);
+        assert!(results[1].2.is_finite());
+        assert!((results[1].2 + expected).abs() < 1e-12);
     }
 
     #[pg_test]
