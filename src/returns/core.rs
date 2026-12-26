@@ -33,7 +33,7 @@ pub fn compute_log_return(p_t: f64, p_t_minus_1: f64) -> Result<f64, PriceError>
     }
 
     let relative_change = (p_t - p_t_minus_1) / p_t_minus_1;
-    let log_return = if relative_change.is_finite() && relative_change > -1.0 {
+    let log_return = if relative_change.is_finite() && relative_change > -0.5 {
         relative_change.ln_1p()
     } else {
         p_t.ln() - p_t_minus_1.ln()
@@ -296,10 +296,13 @@ mod unit_tests {
     }
     #[test]
     fn test_compute_log_return_extreme_prices() {
-        let expected = 1e308_f64.ln() - 1e-308_f64.ln();
+        let expected = 1418.3924172843322;
 
         let large_to_small = compute_log_return(1e308, 1e-308).unwrap();
         let small_to_large = compute_log_return(1e-308, 1e308).unwrap();
+
+        let near_total_loss = compute_log_return(1e-10, 1.0).unwrap();
+        assert!((near_total_loss - (-23.025850929940457)).abs() < 1e-12);
 
         assert!(large_to_small.is_finite());
         assert!((large_to_small - expected).abs() < 1e-12);
