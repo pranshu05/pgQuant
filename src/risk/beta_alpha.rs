@@ -88,7 +88,7 @@ pub fn pgquant_alpha(asset_returns: Vec<f64>, benchmark_returns: Vec<f64>) -> f6
 #[cfg(test)]
 mod unit_tests {
     use super::*;
-       
+
     #[test]
     fn test_constant_decimal_benchmark() {
         let asset = [0.01, 0.02, 0.03];

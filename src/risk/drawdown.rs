@@ -256,10 +256,10 @@ mod unit_tests {
     }
     #[test]
     fn test_max_drawdown_large_wealth_does_not_overflow() {
-    let drawdown = compute_max_drawdown(&[1e200, 1e200, -0.5]).unwrap();
-    assert!((drawdown - 0.5).abs() < 1e-12);
+        let drawdown = compute_max_drawdown(&[1e200, 1e200, -0.5]).unwrap();
+        assert!((drawdown - 0.5).abs() < 1e-12);
     }
-        #[test]
+    #[test]
     fn test_max_drawdown_preserves_tiny_drop_after_large_gain() {
         let drawdown = compute_max_drawdown(&[1e200, -1e-15]).unwrap();
         assert!((drawdown - 1e-15).abs() < 1e-20);
@@ -408,11 +408,11 @@ mod tests {
     fn test_pg_max_drawdown_single_return() {
         assert!((pgquant_max_drawdown(vec![-0.15]) - 0.15).abs() < 1e-12);
     }
-    
+
     #[pg_test]
     fn test_pg_max_drawdown_large_wealth_does_not_overflow() {
-    let drawdown = pgquant_max_drawdown(vec![1e200, 1e200, -0.5]);
-    assert!((drawdown - 0.5).abs() < 1e-12);
+        let drawdown = pgquant_max_drawdown(vec![1e200, 1e200, -0.5]);
+        assert!((drawdown - 0.5).abs() < 1e-12);
     }
 
     #[pg_test(error = "Returns array cannot be empty")]

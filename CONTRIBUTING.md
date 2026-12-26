@@ -7,6 +7,8 @@ Thank you for your interest in contributing to `pgQuant`! This project brings qu
 1. **Install Prerequisites**: You'll need Rust, `cargo-pgrx`, and PostgreSQL development headers (or let `cargo pgrx init` download them). See the README for the exact `cargo-pgrx` version to install.
 2. **Build and Test**: Run `cargo pgrx test` to ensure the extension builds and all tests pass on your machine.
 
+CI checks Rust formatting with `cargo fmt --all -- --check` and runs Clippy with `cargo clippy --all-targets --no-default-features --features pg18` (using the matching PostgreSQL feature for each CI matrix version).
+
 ## Development Workflow
 
 1. Discuss major changes in an issue before writing code.
