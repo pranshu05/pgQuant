@@ -22,6 +22,7 @@ fn factor_spread(
 /// Expects data: (symbol, date, return, size_bucket (1..2), value_bucket (1..3), weight)
 fn calculate_daily_factor_returns(
     data: &[FactorPanelRow],
+    second_bucket_name: &str,
 ) -> BTreeMap<pgrx::datum::Date, (Option<f64>, Option<f64>)> {
     // Returns (SMB, HML)
     // Group by date
@@ -40,8 +41,27 @@ fn calculate_daily_factor_returns(
         let mut weights = [[0.0; 3]; 2];
 
         for r in rows {
-            let size_idx = (r.3 - 1).clamp(0, 1) as usize;
-            let btm_idx = (r.4 - 1).clamp(0, 2) as usize;
+            if !(1..=2).contains(&r.3) {
+                pgrx::error!(
+                    "invalid size_bucket {} for {} on {} (expected 1..=2)",
+                    r.3,
+                    r.0,
+                    r.1
+                );
+            }
+
+            if !(1..=3).contains(&r.4) {
+                pgrx::error!(
+                    "invalid {} {} for {} on {} (expected 1..=3)",
+                    second_bucket_name,
+                    r.4,
+                    r.0,
+                    r.1
+                );
+            }
+
+            let size_idx = (r.3 - 1) as usize;
+            let btm_idx = (r.4 - 1) as usize;
             let ret = r.2;
             let w = r.5;
 
@@ -123,7 +143,7 @@ pub fn pgquant_construct_smb(
     pgrx::spi::Error,
 > {
     let data = crate::spi_helpers::fetch_factor_panel(query)?;
-    let factors = calculate_daily_factor_returns(&data);
+    let factors = calculate_daily_factor_returns(&data, "btm_bucket");
 
     Ok(TableIterator::new(factors.into_iter().filter_map(
         |(date, (smb, _))| smb.map(|value| (date, value)),
@@ -141,7 +161,7 @@ pub fn pgquant_construct_hml(
     pgrx::spi::Error,
 > {
     let data = crate::spi_helpers::fetch_factor_panel(query)?;
-    let factors = calculate_daily_factor_returns(&data);
+    let factors = calculate_daily_factor_returns(&data, "btm_bucket");
 
     Ok(TableIterator::new(factors.into_iter().filter_map(
         |(date, (_, hml))| hml.map(|value| (date, value)),
@@ -167,7 +187,7 @@ pub fn pgquant_construct_ff_factors(
     pgrx::spi::Error,
 > {
     let data = crate::spi_helpers::fetch_factor_panel(query)?;
-    let factors = calculate_daily_factor_returns(&data);
+    let factors = calculate_daily_factor_returns(&data, "btm_bucket");
 
     Ok(TableIterator::new(
         factors
@@ -188,7 +208,7 @@ pub fn pgquant_construct_wml(
     pgrx::spi::Error,
 > {
     let data = crate::spi_helpers::fetch_factor_panel(query)?;
-    let factors = calculate_daily_factor_returns(&data);
+    let factors = calculate_daily_factor_returns(&data, "mom_bucket");
 
     Ok(TableIterator::new(factors.into_iter().filter_map(
         |(date, (_, wml))| wml.map(|value| (date, value)),
@@ -338,6 +358,63 @@ mod tests {
         // Losers = (0.10 + 0.08)/2 = 0.09
         // WML = Winners - Losers = 0.015 - 0.09 = -0.075
         assert!((rows[0].1 - (-0.075)).abs() < 1e-6);
+    }
+
+    fn issue131_panel(size: i32, btm: i32) -> String {
+        format!(
+            "SELECT 'TEST'::text, DATE '2026-01-01',
+                    0.05::double precision, {}, {},
+                    1.0::double precision",
+            size, btm
+        )
+    }
+
+    #[pg_test]
+    #[should_panic(expected = "invalid size_bucket 0 for TEST on 2026-01-01")]
+    fn issue131_size_below_range() {
+        let _ = pgquant_construct_smb(&issue131_panel(0, 1))
+            .unwrap()
+            .collect::<Vec<_>>();
+    }
+
+    #[pg_test]
+    #[should_panic(expected = "invalid size_bucket 3 for TEST on 2026-01-01")]
+    fn issue131_size_above_range() {
+        let _ = pgquant_construct_hml(&issue131_panel(3, 1))
+            .unwrap()
+            .collect::<Vec<_>>();
+    }
+
+    #[pg_test]
+    #[should_panic(expected = "invalid btm_bucket 0 for TEST on 2026-01-01")]
+    fn issue131_btm_below_range() {
+        let _ = pgquant_construct_ff_factors(&issue131_panel(1, 0))
+            .unwrap()
+            .collect::<Vec<_>>();
+    }
+
+    #[pg_test]
+    #[should_panic(expected = "invalid btm_bucket 4 for TEST on 2026-01-01")]
+    fn issue131_btm_above_range() {
+        let _ = pgquant_construct_hml(&issue131_panel(1, 4))
+            .unwrap()
+            .collect::<Vec<_>>();
+    }
+
+    #[pg_test]
+    #[should_panic(expected = "invalid mom_bucket 0 for TEST on 2026-01-01")]
+    fn issue131_momentum_below_range() {
+        let _ = pgquant_construct_wml(&issue131_panel(1, 0))
+            .unwrap()
+            .collect::<Vec<_>>();
+    }
+
+    #[pg_test]
+    #[should_panic(expected = "invalid mom_bucket 4 for TEST on 2026-01-01")]
+    fn issue131_momentum_above_range() {
+        let _ = pgquant_construct_wml(&issue131_panel(1, 4))
+            .unwrap()
+            .collect::<Vec<_>>();
     }
 
     const ISSUE77_PANEL: &str = "
