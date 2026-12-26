@@ -31,8 +31,8 @@ pub fn pgquant_ewma_vol(returns: Vec<f64>, lambda: f64) -> Vec<f64> {
     let mut current_var = initial_var;
 
     for r in returns {
-        current_var = lambda * current_var + (1.0 - lambda) * (r * r);
         vol_series.push(current_var.sqrt());
+        current_var = lambda * current_var + (1.0 - lambda) * (r * r);
     }
 
     vol_series
@@ -78,6 +78,25 @@ pub fn pgquant_ewma_lambda_mle(returns: Vec<f64>) -> f64 {
 #[pg_schema]
 mod tests {
     use super::*;
+
+    #[pg_test]
+    fn test_ewma_forecast_timing() {
+        let returns = vec![0.01_f64, -0.02, 0.03, -0.04];
+        let lambda = 0.94_f64;
+        let vols = pgquant_ewma_vol(returns.clone(), lambda);
+
+        assert_eq!(vols.len(), returns.len());
+
+        for i in 1..vols.len() {
+            let expected = lambda * vols[i - 1].powi(2) + (1.0 - lambda) * returns[i - 1].powi(2);
+
+            assert!(
+                (vols[i].powi(2) - expected).abs() < 1e-14,
+                "Incorrect forecast variance at index {}",
+                i
+            );
+        }
+    }
     #[pg_test(error = "pgquant_ewma_lambda_mle: Returns must contain only finite values.")]
     fn test_ewma_lambda_mle_nan_return() {
         pgquant_ewma_lambda_mle(vec![0.01, f64::NAN, 0.03]);
