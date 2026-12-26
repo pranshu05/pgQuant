@@ -98,8 +98,8 @@ jobs:
               run: cargo pgrx test pg${{ matrix.pg-version }}
 
     release:
-        needs: test
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.test.result == 'success'
+        needs: [test, fmt]
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.test.result == 'success' && needs.fmt.result == 'success'
         permissions:
             contents: write
         uses: ./.github/workflows/release.yml
