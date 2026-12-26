@@ -127,6 +127,8 @@ A single VaR describes one sample. A rolling series shows how the estimate moved
 
 The window convention is the same as `pgquant_rolling_vol`: one row per observation from the `window`-th onward, with the window ending at that row's date, and the values identical to what `pgquant_var_historical` and `pgquant_es_historical` would return on that window.
 
+Each output row's `date` identifies the last observation included in the rolling window. For an out-of-sample backtest, compare its VaR with the next available observation's return for the same symbol, not the return at the window's ending date.
+
 ### `pgquant_rolling_var_es(query TEXT, window INTEGER DEFAULT 250, confidence DOUBLE PRECISION DEFAULT 0.95)`
 - **Arguments:** `query`, returning `(symbol TEXT, date DATE, return DOUBLE PRECISION or NUMERIC)`; `window`, greater than `1`, default `250` (about a trading year); `confidence`, default `0.95`.
 - **Returns:** `TABLE(symbol TEXT, date DATE, var DOUBLE PRECISION, es DOUBLE PRECISION)`.
@@ -152,14 +154,35 @@ An **exception** is `returns[i] < -var_forecast[i]`, so `var_forecast` is a posi
 - **Example:**
   ```sql
   WITH bt AS (
-      SELECT * FROM pgquant_rolling_var_es($$SELECT symbol, date, simple_return FROM rets$$, 60)
+      SELECT * FROM pgquant_rolling_var_es(
+          $$SELECT symbol, date, simple_return FROM rets$$, 60, 0.95
+      )
+  ),
+  next_returns AS (
+      SELECT symbol, date,
+             lead(simple_return) OVER (
+                 PARTITION BY symbol ORDER BY date
+             ) AS next_return
+      FROM rets
+  ),
+  aligned AS (
+      SELECT bt.date, r.next_return, bt.var
+      FROM bt
+      JOIN next_returns r
+        ON r.symbol = bt.symbol AND r.date = bt.date
+      WHERE bt.symbol = 'ALFA'
+        AND r.next_return IS NOT NULL
   )
   SELECT * FROM pgquant_var_backtest(
-      (SELECT array_agg(simple_return ORDER BY date) FROM rets WHERE symbol = 'ALFA'),
-      (SELECT array_agg(var ORDER BY date) FROM bt WHERE symbol = 'ALFA'),
+      (SELECT array_agg(next_return ORDER BY date) FROM aligned),
+      (SELECT array_agg(var ORDER BY date) FROM aligned),
       0.95
   );
   ```
+  This example assumes one non-null return per symbol and date, more than 60 observations for `ALFA`, and positive VaR forecasts. The `lead` function selects the next observation even across weekends and holidays. Both arrays use the same aligned rows in the same order.
+
+  For `N` observations and a window of length `W`, the rolling function produces `N - W + 1` estimates when `N >= W`. The final estimate has no subsequent observed return, leaving `N - W` out-of-sample pairs when `N > W`.
+
   A small `p_uc` says the exception rate is wrong, a small `p_ind` says the exceptions are clustered, and a small `p_cc` says one or both. The statistics are likelihood ratios, so they are compared to a chi-squared distribution, not to a ratio.
 
 Some statistics are genuinely undefined and come back `NULL` rather than as an error: `lr_uc` needs at least one exception and at least one non-exception, `lr_ind` additionally needs a transition out of an exception state, and `lr_cc` is `NULL` whenever either part is.
