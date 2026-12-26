@@ -70,7 +70,7 @@ The single-pair version, for when you already have both prices in a row of your 
 
 ### `pgquant_log_return(p_t DOUBLE PRECISION, p_t_minus_1 DOUBLE PRECISION)`
 The single-pair log return, `ln(p_t / p_t_minus_1)`.
-- **Returns:** `DOUBLE PRECISION`.
+- **Returns:** `DOUBLE PRECISION`. The ratio is evaluated so that extreme prices stay finite: where `p_t / p_t_minus_1` would overflow or round to zero, the result comes from `ln(p_t) - ln(p_t_minus_1)` instead, so any two positive finite prices give a finite log return. `pgquant_simple_return` has no such fallback, and a ratio beyond the double precision range still returns infinity.
 - **Example:**
   ```sql
   SELECT pgquant_log_return(105.0, 100.0);  -- 0.048790...
