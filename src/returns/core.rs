@@ -133,6 +133,24 @@ pub fn compute_cumulative_log_return(returns: &[f64]) -> Result<f64, &'static st
     Ok(result)
 }
 
+// Input must already be sorted by symbol and date.
+fn find_duplicate_price_date(
+    timeseries: &[(String, pgrx::datum::Date, f64)],
+) -> Option<&(String, pgrx::datum::Date, f64)> {
+    timeseries
+        .windows(2)
+        .find(|pair| {
+            pair[0].0 == pair[1].0 && pair[0].1.to_pg_epoch_days() == pair[1].1.to_pg_epoch_days()
+        })
+        .map(|pair| &pair[1])
+}
+
+fn validate_unique_price_dates(timeseries: &[(String, pgrx::datum::Date, f64)], function: &str) {
+    if let Some((symbol, date, _)) = find_duplicate_price_date(timeseries) {
+        pgrx::error!("{}: duplicate price for {} on {}", function, symbol, date);
+    }
+}
+
 /// Computes the log return of a single period given p_t and p_t_minus_1.
 #[pg_extern]
 pub fn pgquant_log_return(p_t: f64, p_t_minus_1: f64) -> f64 {
@@ -143,6 +161,7 @@ pub fn pgquant_log_return(p_t: f64, p_t_minus_1: f64) -> f64 {
 /// The query must return (symbol text, date date, price double precision or numeric).
 /// Rows are sorted by symbol and date before the walk, so the result does not
 /// depend on the ORDER BY clause of the supplied query.
+/// Duplicate symbol-date combinations are rejected.
 #[pg_extern]
 pub fn pgquant_log_returns(
     query: &str,
@@ -163,6 +182,7 @@ pub fn pgquant_log_returns(
     // change the computed values or drop rows for interleaved panels, the
     // same way pgquant_rolling_vol prepares its input.
     timeseries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    validate_unique_price_dates(&timeseries, "pgquant_log_returns");
 
     if timeseries.is_empty() {
         return pgrx::iter::TableIterator::new(Vec::new());
@@ -204,6 +224,7 @@ pub fn pgquant_simple_return(p_t: f64, p_t_minus_1: f64) -> f64 {
 /// The query must return (symbol text, date date, price double precision or numeric).
 /// Rows are sorted by symbol and date before the walk, so the result does not
 /// depend on the ORDER BY clause of the supplied query.
+/// Duplicate symbol-date combinations are rejected.
 #[pg_extern]
 pub fn pgquant_simple_returns(
     query: &str,
@@ -224,6 +245,7 @@ pub fn pgquant_simple_returns(
     // change the computed values or drop rows for interleaved panels, the
     // same way pgquant_rolling_vol prepares its input.
     timeseries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    validate_unique_price_dates(&timeseries, "pgquant_simple_returns");
 
     if timeseries.is_empty() {
         return pgrx::iter::TableIterator::new(Vec::new());
@@ -288,6 +310,44 @@ pub fn pgquant_cumulative_log_return(returns: Vec<f64>) -> f64 {
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    #[test]
+    fn duplicate_return_dates_valid_series() {
+        use pgrx::datum::Date;
+
+        let d1 = Date::try_from(0_i32).unwrap();
+        let d2 = Date::try_from(1_i32).unwrap();
+
+        let rows = vec![
+            ("A".to_string(), d1, 100.0),
+            ("A".to_string(), d2, 110.0),
+            ("B".to_string(), d1, 200.0),
+            ("B".to_string(), d2, 210.0),
+        ];
+
+        assert!(find_duplicate_price_date(&[]).is_none());
+        assert!(find_duplicate_price_date(&rows[..1]).is_none());
+        assert!(find_duplicate_price_date(&rows).is_none());
+    }
+
+    #[test]
+    fn duplicate_return_dates_identical_later_prices() {
+        use pgrx::datum::Date;
+
+        let d1 = Date::try_from(0_i32).unwrap();
+        let d2 = Date::try_from(1_i32).unwrap();
+
+        let rows = vec![
+            ("A".to_string(), d1, 100.0),
+            ("A".to_string(), d2, 110.0),
+            ("A".to_string(), d2, 110.0),
+        ];
+
+        let duplicate = find_duplicate_price_date(&rows).unwrap();
+
+        assert_eq!(duplicate.0, "A");
+        assert_eq!(duplicate.1.to_pg_epoch_days(), d2.to_pg_epoch_days());
+    }
 
     #[test]
     fn test_compute_log_return() {
@@ -397,6 +457,42 @@ mod unit_tests {
 #[pg_schema]
 mod tests {
     use super::*;
+
+    fn duplicate_price_query(order: &str) -> String {
+        format!(
+            "SELECT * FROM (VALUES
+                ('A'::text, DATE '2026-01-01', 100::double precision),
+                ('A', DATE '2026-01-01', 110::double precision),
+                ('A', DATE '2026-01-02', 121::double precision)
+            ) AS prices(symbol, date, price)
+            ORDER BY date, price {}",
+            order
+        )
+    }
+
+    #[pg_test]
+    #[should_panic(expected = "duplicate price for A")]
+    fn duplicate_return_dates_simple_asc() {
+        let _: Vec<_> = pgquant_simple_returns(&duplicate_price_query("ASC")).collect();
+    }
+
+    #[pg_test]
+    #[should_panic(expected = "duplicate price for A")]
+    fn duplicate_return_dates_simple_desc() {
+        let _: Vec<_> = pgquant_simple_returns(&duplicate_price_query("DESC")).collect();
+    }
+
+    #[pg_test]
+    #[should_panic(expected = "duplicate price for A")]
+    fn duplicate_return_dates_log_asc() {
+        let _: Vec<_> = pgquant_log_returns(&duplicate_price_query("ASC")).collect();
+    }
+
+    #[pg_test]
+    #[should_panic(expected = "duplicate price for A")]
+    fn duplicate_return_dates_log_desc() {
+        let _: Vec<_> = pgquant_log_returns(&duplicate_price_query("DESC")).collect();
+    }
 
     #[pg_test]
     fn test_pgquant_log_return() {
