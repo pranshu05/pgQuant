@@ -385,6 +385,27 @@ pub fn pgq_shrinkage_cov_lw_matrix(
     crate::covariance::core::pgquant_shrinkage_cov_lw_matrix(query)
 }
 
+/// `pgq_` alias for [`crate::covariance::diagnostics_sql::pgquant_covariance_diagnostics`].
+#[pg_extern(strict)]
+#[allow(clippy::type_complexity)]
+pub fn pgq_covariance_diagnostics(
+    cov_matrix: pgrx::Array<'_, f64>,
+) -> TableIterator<
+    'static,
+    (
+        name!(dimension, i32),
+        name!(status, String),
+        name!(is_psd, bool),
+        name!(numerical_rank, i32),
+        name!(min_eigenvalue, f64),
+        name!(max_eigenvalue, f64),
+        name!(condition_number, Option<f64>),
+        name!(relative_tolerance, f64),
+    ),
+> {
+    crate::covariance::diagnostics_sql::pgquant_covariance_diagnostics(cov_matrix)
+}
+
 /// `pgq_` alias for [`crate::covariance::oas::pgquant_shrinkage_cov_oas`].
 #[pg_extern]
 pub fn pgq_shrinkage_cov_oas(
