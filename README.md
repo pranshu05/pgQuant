@@ -54,7 +54,11 @@ pgQuant is a PostgreSQL extension written in Rust with `pgrx` that brings quanti
 
 ### One-line script (Linux)
 
-The install script reads your `pg_config`, picks the matching pre-compiled binary from the latest release, and copies it into place.
+The install script reads your `pg_config`, picks the matching pre-compiled binary from the latest release, verifies its SHA-256 checksum against the release's `SHA256SUMS` file, and copies it into place.
+
+Required commands: `pg_config`, `curl`, `jq`, `sha256sum`, and `unzip`.
+
+The installer aborts before extraction or installation if the checksum is missing, invalid, or does not match the downloaded archive. Releases without a `SHA256SUMS` file are not supported by the installer.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/pranshu05/pgQuant/main/install.sh | bash
