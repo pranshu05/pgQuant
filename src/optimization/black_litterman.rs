@@ -1,3 +1,4 @@
+use super::validation::is_symmetric;
 use nalgebra::{DMatrix, DVector};
 use pgrx::prelude::*;
 
@@ -71,6 +72,13 @@ pub fn compute_black_litterman(
     }
     if omega_matrix.iter().any(|o| o.is_nan() || o.is_infinite()) {
         return Err("Omega matrix cannot contain NaN or infinite values.");
+    }
+
+    if !is_symmetric(cov_matrix, n) {
+        return Err("Covariance matrix must be symmetric.");
+    }
+    if !is_symmetric(omega_matrix, k) {
+        return Err("Omega matrix must be symmetric.");
     }
 
     let w_mkt = DVector::from_row_slice(market_weights);
@@ -200,6 +208,36 @@ mod unit_tests {
     }
 
     #[test]
+    fn test_black_litterman_rejects_asymmetric_covariance() {
+        let result = compute_black_litterman(
+            &[0.5, 0.5],
+            &[0.04, 0.01, 0.03, 0.05],
+            2.0,
+            0.05,
+            &[1.0, -1.0],
+            &[0.05],
+            &[0.01],
+        );
+
+        assert_eq!(result.unwrap_err(), "Covariance matrix must be symmetric.");
+    }
+
+    #[test]
+    fn test_black_litterman_rejects_asymmetric_omega() {
+        let result = compute_black_litterman(
+            &[0.5, 0.5],
+            &[0.04, 0.01, 0.01, 0.05],
+            2.0,
+            0.05,
+            &[1.0, 0.0, 0.0, 1.0],
+            &[0.05, 0.06],
+            &[0.04, 0.01, 0.03, 0.05],
+        );
+
+        assert_eq!(result.unwrap_err(), "Omega matrix must be symmetric.");
+    }
+
+    #[test]
     fn test_black_litterman_validation() {
         assert!(compute_black_litterman(&[], &[], 2.0, 0.05, &[], &[], &[]).is_err());
         assert!(
@@ -223,6 +261,32 @@ mod unit_tests {
 #[pg_schema]
 mod tests {
     use super::*;
+
+    #[pg_test(error = "Covariance matrix must be symmetric.")]
+    fn test_pgquant_black_litterman_asymmetric_covariance() {
+        let _ = pgquant_black_litterman(
+            vec![0.5, 0.5],
+            vec![0.04, 0.01, 0.03, 0.05],
+            2.0,
+            0.05,
+            vec![1.0, -1.0],
+            vec![0.05],
+            vec![0.01],
+        );
+    }
+
+    #[pg_test(error = "Omega matrix must be symmetric.")]
+    fn test_pgquant_black_litterman_asymmetric_omega() {
+        let _ = pgquant_black_litterman(
+            vec![0.5, 0.5],
+            vec![0.04, 0.01, 0.01, 0.05],
+            2.0,
+            0.05,
+            vec![1.0, 0.0, 0.0, 1.0],
+            vec![0.05, 0.06],
+            vec![0.04, 0.01, 0.03, 0.05],
+        );
+    }
 
     #[pg_test]
     fn test_pgquant_black_litterman() {

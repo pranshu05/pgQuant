@@ -1,3 +1,4 @@
+use super::validation::is_symmetric;
 use nalgebra::{DMatrix, DVector};
 use pgrx::prelude::*;
 
@@ -40,6 +41,10 @@ pub fn pgquant_mv_optimize_unconstrained(
         pgrx::error!("Risk aversion must be > 0 and finite.");
     }
 
+    if !is_symmetric(&cov_matrix, n) {
+        pgrx::error!("Covariance matrix must be symmetric.");
+    }
+
     let mu = DVector::from_vec(returns);
     let cov = DMatrix::from_row_slice(n, n, &cov_matrix);
 
@@ -72,6 +77,16 @@ pub fn pgquant_mv_optimize_unconstrained(
 #[pg_schema]
 mod tests {
     use super::*;
+
+    #[pg_test(error = "Covariance matrix must be symmetric.")]
+    fn test_unconstrained_rejects_asymmetric_covariance() {
+        let _ = pgquant_mv_optimize_unconstrained(
+            vec![0.10, 0.12],
+            vec![0.04, 0.01, 0.03, 0.05],
+            0.02,
+            2.0,
+        );
+    }
 
     #[pg_test]
     fn test_pgquant_mv_optimize_unconstrained() {
