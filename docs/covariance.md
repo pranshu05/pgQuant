@@ -1,6 +1,6 @@
 # Covariance
 
-A covariance matrix says how a panel of assets moves together, and it is the input to almost everything else in pgQuant: portfolio optimization needs one, risk decomposition needs one, and any weighted portfolio's volatility is a quadratic form in it. This module builds one four ways, from the plain sample matrix to exponentially weighted and shrunk estimates.
+A covariance matrix says how a panel of assets moves together, and it is the input to almost everything else in pgQuant: portfolio optimization needs one, risk decomposition needs one, and any weighted portfolio's volatility is a quadratic form in it. This module provides several estimators, from the plain sample matrix to exponentially weighted and shrunk estimates.
 
 The choice between them is a choice about how much to trust the sample. With more assets than observations the sample matrix is singular and the optimizer will produce weights you did not intend, which is what the shrinkage estimators exist to prevent.
 
@@ -24,7 +24,7 @@ SELECT * FROM pgquant_sample_cov($$SELECT symbol, date, simple_return FROM rets$
 
 ## The two output shapes
 
-Each estimator comes in two forms, and they contain the same numbers.
+Most estimators come in two forms, and they contain the same numbers.
 
 - **Long form**, from `pgquant_sample_cov` and friends: one row per ordered pair, `(symbol1 TEXT, symbol2 TEXT, covariance DOUBLE PRECISION)`. A panel of three assets produces nine rows, including the mirrored pairs: the row `(ALFA, BETA)` and the row `(BETA, ALFA)` carry the same number.
 - **Matrix form**, from the `_matrix` variants: one row holding `(symbols TEXT[], cov_matrix DOUBLE PRECISION[])`, where the array is the whole `N x N` matrix flattened row by row.
@@ -70,11 +70,11 @@ The sample matrix is unbiased but noisy: it has `N(N+1)/2` free numbers estimate
 
 `Sigma_shrunk = lambda * target + (1 - lambda) * sample`
 
-where `lambda` is estimated from the data rather than chosen. The result is always invertible, which is what an optimizer needs.
+where `lambda` is estimated from the data rather than chosen. Shrinkage can improve conditioning, although degenerate inputs may remain singular.
 
 Two targets are available:
 
-- **Scaled identity**, `mu * I`, where `mu` is the average variance (the trace over `N`). Shrinking towards it pulls all correlations towards zero. This is the Ledoit-Wolf estimator, with the intensity from the Schaefer-Strimmer finite-sample variance estimator.
+- **Scaled identity**, `mu * I`, where `mu` is the average variance (the trace over `N`). Shrinking towards it pulls all correlations towards zero. Ledoit-Wolf estimates the shrinkage intensity using the Schaefer-Strimmer finite-sample variance estimator.
 - **Constant correlation**, where every off-diagonal correlation is replaced by the average correlation while the variances are kept. Use it when you believe assets are broadly correlated but not in a specific pattern.
 
 ### `pgquant_shrinkage_cov_lw(query TEXT)`
@@ -95,6 +95,52 @@ Two targets are available:
       $$SELECT symbol, date, simple_return FROM rets$$
   );
   ```
+
+### Oracle Approximating Shrinkage (OAS)
+
+OAS shrinks the sample covariance S towards a scaled identity
+target mu * I, where mu is the average sample variance.
+
+The estimator follows equations (22) and (23) of Chen et al.
+It retains the finite-dimensional correction terms and uses
+T - 1 for both sample covariance normalization and effective
+sample size after centering.
+
+For N assets, let n = T - 1. The shrinkage intensity is:
+
+    rho = min(1, ((1 - 2/N) * trace(S^2) + trace(S)^2)
+          / ((n + 1 - 2/N) * (trace(S^2) - trace(S)^2/N)))
+
+The shrinkage denominator is evaluated using the squared
+Frobenius distance from the identity target to avoid cancellation.
+
+Returns are shifted and scaled before covariance accumulation.
+For extreme differences in asset scales, the implementation uses
+separate column normalization to preserve representable cross-covariances
+that could otherwise underflow during global normalization.
+The original shrinkage intensity formula remains unchanged.
+
+OAS requires at least two assets and three overlapping dates.
+Duplicate observations and non-finite returns are rejected.
+Empty queries return no rows. Constant panels produce a zero
+covariance matrix, which remains singular. Extremely small values
+are subject to floating-point underflow, and arithmetic overflow
+is rejected.
+
+OAS complements Ledoit-Wolf rather than replacing it.
+
+Reference: [Chen et al. (2010)](https://arxiv.org/abs/0907.4698),
+DOI: [10.1109/TSP.2010.2053029](https://doi.org/10.1109/TSP.2010.2053029).
+
+#### `pgquant_shrinkage_cov_oas(query TEXT)`
+
+Returns a table containing symbol1, symbol2 and covariance.
+Alias: `pgq_shrinkage_cov_oas`.
+
+#### `pgquant_shrinkage_cov_oas_matrix(query TEXT)`
+
+Returns symbols and a flattened row-major covariance matrix.
+Alias: `pgq_shrinkage_cov_oas_matrix`.
 
 ### `pgquant_shrinkage_cov_cc(query TEXT)`
 - **Arguments:** `query`, returning `(symbol, date, return)`.
@@ -120,7 +166,7 @@ Each row is computed from a window of aligned dates using mergeable centred mome
   FROM pgquant_rolling_cov_matrix($$SELECT symbol, date, simple_return FROM rets$$, 5)
   ORDER BY date;
   ```
-  The `date` column is the last date in the window. Unlike the other estimators, this one rejects duplicate `(symbol, date)` pairs and non-finite returns instead of silently averaging them.
+  The `date` column is the last date in the window. Like OAS, this estimator rejects duplicate `(symbol, date)` pairs and non-finite returns before alignment.
 
 ## EWMA covariance
 
@@ -150,7 +196,7 @@ At the default `0.94`, roughly the last fifty observations carry most of the wei
 
 Every function on this page needs at least two symbols and raises an error if the query returns fewer.
 
-The number of overlapping dates matters too, and the minimum differs: the sample and EWMA estimators need two, while the two shrinkage estimators need three, because their intensity estimates need a variance of a variance. Too few dates raises an error naming the minimum rather than returning a matrix built from nothing.
+The number of overlapping dates matters too, and the minimum differs: the sample and EWMA estimators need two, while the shrinkage estimators require at least three. Too few dates raises an error naming the minimum rather than returning a matrix built from nothing.
 
 `lambda` must be strictly between `0` and `1`, for the same reason as in the volatility module.
 
