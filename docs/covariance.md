@@ -166,7 +166,7 @@ Each row is computed from a window of aligned dates using mergeable centred mome
   FROM pgquant_rolling_cov_matrix($$SELECT symbol, date, simple_return FROM rets$$, 5)
   ORDER BY date;
   ```
-  The `date` column is the last date in the window. Like OAS, this estimator rejects duplicate `(symbol, date)` pairs and non-finite returns before alignment.
+  The `date` column is the last date in the window. All covariance estimators reject duplicate `(symbol, date)` pairs before alignment. Like OAS, rolling covariance also rejects non-finite returns before alignment.
 
 ## EWMA covariance
 

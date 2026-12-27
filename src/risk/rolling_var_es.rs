@@ -107,6 +107,11 @@ pub fn pgquant_rolling_var_es(
 
     let mut timeseries = fetch_timeseries(query)?;
 
+    crate::spi_helpers::validate_unique_symbol_dates(
+        timeseries.iter().map(|row| (row.0.as_str(), &row.1)),
+        "pgquant_rolling_var_es",
+    );
+
     // Sort by symbol and date, the same ordering pgquant_rolling_vol uses.
     timeseries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
 
@@ -244,6 +249,23 @@ mod unit_tests {
 #[cfg(feature = "pg_test")]
 #[pg_schema]
 mod tests {
+
+    #[pg_test(error = "pgquant_rolling_var_es: duplicate symbol/date pair for A on 2026-01-01")]
+    fn test_pgquant_rolling_var_es_rejects_duplicate_symbol_date() {
+        let query = "SELECT s::text, DATE '2026-01-01' + i, r::float8
+            FROM (VALUES
+                (1, 'A', 0, 0.01),
+                (2, 'B', 0, 0.02),
+                (3, 'C', 0, 0.03),
+                (4, 'A', 1, 0.04),
+                (5, 'A', 2, 0.02),
+                (6, 'A', 0, 0.05)
+            ) AS v(ord, s, i, r)
+            ORDER BY ord";
+
+        let _ = super::pgquant_rolling_var_es(query, 3, 0.95).unwrap();
+    }
+
     use super::*;
 
     #[pg_test]

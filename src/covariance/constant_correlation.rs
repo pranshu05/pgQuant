@@ -150,6 +150,24 @@ mod unit_tests {
 #[cfg(feature = "pg_test")]
 #[pg_schema]
 mod tests {
+
+    #[pg_test(error = "pgquant_covariance: duplicate symbol/date pair for A on 2026-01-01")]
+    fn test_pgquant_shrinkage_cov_cc_rejects_duplicate_symbol_date() {
+        let query = "SELECT s::text, DATE '2026-01-01' + i, r::float8
+            FROM (VALUES
+                (1, 'A', 0, 0.01),
+                (2, 'B', 0, 0.02),
+                (3, 'A', 1, 0.03),
+                (4, 'B', 1, 0.04),
+                (5, 'A', 2, 0.02),
+                (6, 'B', 2, 0.01),
+                (7, 'A', 0, 0.05)
+            ) AS v(ord, s, i, r)
+            ORDER BY ord";
+
+        let _ = super::pgquant_shrinkage_cov_cc(query).unwrap();
+    }
+
     use super::*;
 
     #[pg_test(error = "Constant correlation requires positive finite variance for every symbol")]

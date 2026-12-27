@@ -20,6 +20,11 @@ pub(crate) fn fetch_and_align_returns_with_dates(
     fetch_and_align_returns_with_validation(
         query,
         min_dates,
+        if reject_invalid {
+            "pgquant_rolling_cov_matrix"
+        } else {
+            "pgquant_covariance"
+        },
         reject_invalid.then_some("pgquant_rolling_cov_matrix"),
     )
 }
@@ -27,9 +32,15 @@ pub(crate) fn fetch_and_align_returns_with_dates(
 pub(crate) fn fetch_and_align_returns_with_validation(
     query: &str,
     min_dates: usize,
+    function_name: &str,
     strict_function: Option<&str>,
 ) -> DatedCovInternalResult {
     let data = crate::spi_helpers::fetch_timeseries(query)?;
+
+    crate::spi_helpers::validate_unique_symbol_dates(
+        data.iter().map(|row| (row.0.as_str(), &row.1)),
+        function_name,
+    );
     if data.is_empty() {
         return Ok(None);
     }
@@ -45,11 +56,7 @@ pub(crate) fn fetch_and_align_returns_with_validation(
         }
 
         symbols_set.insert(sym.clone());
-        let previous = date_map.entry(date).or_default().insert(sym, val);
-
-        if let Some(function) = strict_function.filter(|_| previous.is_some()) {
-            pgrx::error!("{}: Duplicate symbol/date pair", function);
-        }
+        date_map.entry(date).or_default().insert(sym, val);
     }
 
     let symbols: Vec<String> = symbols_set.into_iter().collect();
@@ -347,6 +354,75 @@ pub fn pgquant_shrinkage_cov_lw_matrix(
 #[cfg(feature = "pg_test")]
 #[pg_schema]
 mod tests {
+
+    #[pg_test(error = "pgquant_covariance: duplicate symbol/date pair for A on 2026-01-01")]
+    fn test_pgquant_sample_cov_rejects_duplicate_symbol_date() {
+        let query = "SELECT s::text, DATE '2026-01-01' + i, r::float8
+            FROM (VALUES
+                (1, 'A', 0, 0.01),
+                (2, 'B', 0, 0.02),
+                (3, 'A', 1, 0.03),
+                (4, 'B', 1, 0.04),
+                (5, 'A', 2, 0.02),
+                (6, 'B', 2, 0.01),
+                (7, 'A', 0, 0.05)
+            ) AS v(ord, s, i, r)
+            ORDER BY ord";
+
+        let _ = super::pgquant_sample_cov(query).unwrap();
+    }
+
+    #[pg_test(error = "pgquant_covariance: duplicate symbol/date pair for A on 2026-01-01")]
+    fn test_pgquant_sample_cov_matrix_rejects_duplicate_symbol_date() {
+        let query = "SELECT s::text, DATE '2026-01-01' + i, r::float8
+            FROM (VALUES
+                (1, 'A', 0, 0.01),
+                (2, 'B', 0, 0.02),
+                (3, 'A', 1, 0.03),
+                (4, 'B', 1, 0.04),
+                (5, 'A', 2, 0.02),
+                (6, 'B', 2, 0.01),
+                (7, 'A', 0, 0.05)
+            ) AS v(ord, s, i, r)
+            ORDER BY ord";
+
+        let _ = super::pgquant_sample_cov_matrix(query).unwrap();
+    }
+
+    #[pg_test(error = "pgquant_covariance: duplicate symbol/date pair for A on 2026-01-01")]
+    fn test_pgquant_shrinkage_cov_lw_rejects_duplicate_symbol_date() {
+        let query = "SELECT s::text, DATE '2026-01-01' + i, r::float8
+            FROM (VALUES
+                (1, 'A', 0, 0.01),
+                (2, 'B', 0, 0.02),
+                (3, 'A', 1, 0.03),
+                (4, 'B', 1, 0.04),
+                (5, 'A', 2, 0.02),
+                (6, 'B', 2, 0.01),
+                (7, 'A', 0, 0.05)
+            ) AS v(ord, s, i, r)
+            ORDER BY ord";
+
+        let _ = super::pgquant_shrinkage_cov_lw(query).unwrap();
+    }
+
+    #[pg_test(error = "pgquant_covariance: duplicate symbol/date pair for A on 2026-01-01")]
+    fn test_lw_matrix_rejects_duplicate_symbol_date() {
+        let query = "SELECT s::text, DATE '2026-01-01' + i, r::float8
+            FROM (VALUES
+                (1, 'A', 0, 0.01),
+                (2, 'B', 0, 0.02),
+                (3, 'A', 1, 0.03),
+                (4, 'B', 1, 0.04),
+                (5, 'A', 2, 0.02),
+                (6, 'B', 2, 0.01),
+                (7, 'A', 0, 0.05)
+            ) AS v(ord, s, i, r)
+            ORDER BY ord";
+
+        let _ = super::pgquant_shrinkage_cov_lw_matrix(query).unwrap();
+    }
+
     use super::*;
 
     #[pg_test]

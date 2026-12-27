@@ -137,12 +137,16 @@ pub fn compute_cumulative_log_return(returns: &[f64]) -> Result<f64, &'static st
 fn find_duplicate_price_date(
     timeseries: &[(String, pgrx::datum::Date, f64)],
 ) -> Option<&(String, pgrx::datum::Date, f64)> {
+    let (symbol, date) = crate::spi_helpers::find_duplicate_symbol_date(
+        timeseries.iter().map(|row| (row.0.as_str(), &row.1)),
+    )?;
+
     timeseries
-        .windows(2)
-        .find(|pair| {
-            pair[0].0 == pair[1].0 && pair[0].1.to_pg_epoch_days() == pair[1].1.to_pg_epoch_days()
+        .iter()
+        .filter(|row| {
+            row.0.as_str() == symbol && row.1.to_pg_epoch_days() == date.to_pg_epoch_days()
         })
-        .map(|pair| &pair[1])
+        .nth(1)
 }
 
 fn validate_unique_price_dates(timeseries: &[(String, pgrx::datum::Date, f64)], function: &str) {

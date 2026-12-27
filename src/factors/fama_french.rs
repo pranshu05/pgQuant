@@ -143,6 +143,12 @@ pub fn pgquant_construct_smb(
     pgrx::spi::Error,
 > {
     let data = crate::spi_helpers::fetch_factor_panel(query)?;
+
+    crate::spi_helpers::validate_unique_symbol_dates(
+        data.iter().map(|row| (row.0.as_str(), &row.1)),
+        "pgquant_construct_smb",
+    );
+
     let factors = calculate_daily_factor_returns(&data, "btm_bucket");
 
     Ok(TableIterator::new(factors.into_iter().filter_map(
@@ -161,6 +167,12 @@ pub fn pgquant_construct_hml(
     pgrx::spi::Error,
 > {
     let data = crate::spi_helpers::fetch_factor_panel(query)?;
+
+    crate::spi_helpers::validate_unique_symbol_dates(
+        data.iter().map(|row| (row.0.as_str(), &row.1)),
+        "pgquant_construct_hml",
+    );
+
     let factors = calculate_daily_factor_returns(&data, "btm_bucket");
 
     Ok(TableIterator::new(factors.into_iter().filter_map(
@@ -187,6 +199,12 @@ pub fn pgquant_construct_ff_factors(
     pgrx::spi::Error,
 > {
     let data = crate::spi_helpers::fetch_factor_panel(query)?;
+
+    crate::spi_helpers::validate_unique_symbol_dates(
+        data.iter().map(|row| (row.0.as_str(), &row.1)),
+        "pgquant_construct_ff_factors",
+    );
+
     let factors = calculate_daily_factor_returns(&data, "btm_bucket");
 
     Ok(TableIterator::new(
@@ -208,6 +226,12 @@ pub fn pgquant_construct_wml(
     pgrx::spi::Error,
 > {
     let data = crate::spi_helpers::fetch_factor_panel(query)?;
+
+    crate::spi_helpers::validate_unique_symbol_dates(
+        data.iter().map(|row| (row.0.as_str(), &row.1)),
+        "pgquant_construct_wml",
+    );
+
     let factors = calculate_daily_factor_returns(&data, "mom_bucket");
 
     Ok(TableIterator::new(factors.into_iter().filter_map(
@@ -243,6 +267,81 @@ mod unit_tests {
 #[cfg(feature = "pg_test")]
 #[pg_schema]
 mod tests {
+
+    #[pg_test(error = "pgquant_construct_smb: duplicate symbol/date pair for A on 2026-01-01")]
+    fn test_pgquant_construct_smb_rejects_duplicate_symbol_date() {
+        let query = "SELECT s::text, DATE '2026-01-01',
+                r::float8, sz::int, btm::int, w::float8
+            FROM (VALUES
+                (1, 'A', 0.10, 1, 3, 1.0),
+                (2, 'B', 0.05, 1, 2, 1.0),
+                (3, 'C', 0.02, 1, 1, 1.0),
+                (4, 'D', 0.08, 2, 3, 1.0),
+                (5, 'E', 0.04, 2, 2, 1.0),
+                (6, 'F', 0.01, 2, 1, 1.0),
+                (7, 'A', 0.12, 2, 1, 1.0)
+            ) AS v(ord, s, r, sz, btm, w)
+            ORDER BY ord";
+
+        let _ = super::pgquant_construct_smb(query).unwrap();
+    }
+
+    #[pg_test(error = "pgquant_construct_hml: duplicate symbol/date pair for A on 2026-01-01")]
+    fn test_pgquant_construct_hml_rejects_duplicate_symbol_date() {
+        let query = "SELECT s::text, DATE '2026-01-01',
+                r::float8, sz::int, btm::int, w::float8
+            FROM (VALUES
+                (1, 'A', 0.10, 1, 3, 1.0),
+                (2, 'B', 0.05, 1, 2, 1.0),
+                (3, 'C', 0.02, 1, 1, 1.0),
+                (4, 'D', 0.08, 2, 3, 1.0),
+                (5, 'E', 0.04, 2, 2, 1.0),
+                (6, 'F', 0.01, 2, 1, 1.0),
+                (7, 'A', 0.12, 2, 1, 1.0)
+            ) AS v(ord, s, r, sz, btm, w)
+            ORDER BY ord";
+
+        let _ = super::pgquant_construct_hml(query).unwrap();
+    }
+
+    #[pg_test(
+        error = "pgquant_construct_ff_factors: duplicate symbol/date pair for A on 2026-01-01"
+    )]
+    fn test_pgquant_construct_ff_factors_rejects_duplicate_symbol_date() {
+        let query = "SELECT s::text, DATE '2026-01-01',
+                r::float8, sz::int, btm::int, w::float8
+            FROM (VALUES
+                (1, 'A', 0.10, 1, 3, 1.0),
+                (2, 'B', 0.05, 1, 2, 1.0),
+                (3, 'C', 0.02, 1, 1, 1.0),
+                (4, 'D', 0.08, 2, 3, 1.0),
+                (5, 'E', 0.04, 2, 2, 1.0),
+                (6, 'F', 0.01, 2, 1, 1.0),
+                (7, 'A', 0.12, 2, 1, 1.0)
+            ) AS v(ord, s, r, sz, btm, w)
+            ORDER BY ord";
+
+        let _ = super::pgquant_construct_ff_factors(query).unwrap();
+    }
+
+    #[pg_test(error = "pgquant_construct_wml: duplicate symbol/date pair for A on 2026-01-01")]
+    fn test_pgquant_construct_wml_rejects_duplicate_symbol_date() {
+        let query = "SELECT s::text, DATE '2026-01-01',
+                r::float8, sz::int, btm::int, w::float8
+            FROM (VALUES
+                (1, 'A', 0.10, 1, 3, 1.0),
+                (2, 'B', 0.05, 1, 2, 1.0),
+                (3, 'C', 0.02, 1, 1, 1.0),
+                (4, 'D', 0.08, 2, 3, 1.0),
+                (5, 'E', 0.04, 2, 2, 1.0),
+                (6, 'F', 0.01, 2, 1, 1.0),
+                (7, 'A', 0.12, 2, 1, 1.0)
+            ) AS v(ord, s, r, sz, btm, w)
+            ORDER BY ord";
+
+        let _ = super::pgquant_construct_wml(query).unwrap();
+    }
+
     use super::*;
 
     #[pg_test]

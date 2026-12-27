@@ -650,7 +650,7 @@ mod tests {
     }
 
     #[pg_test]
-    #[should_panic(expected = "Duplicate symbol/date pair")]
+    #[should_panic(expected = "duplicate symbol/date pair for")]
     fn rolling_covariance_sql_duplicate() {
         let query = format!(
             "SELECT * FROM ({0}) AS panel

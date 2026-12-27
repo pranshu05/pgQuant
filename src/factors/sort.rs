@@ -27,6 +27,11 @@ pub fn pgquant_portfolio_sort(
     }
 
     let data = crate::spi_helpers::fetch_timeseries(query)?;
+
+    crate::spi_helpers::validate_unique_symbol_dates(
+        data.iter().map(|row| (row.0.as_str(), &row.1)),
+        "pgquant_portfolio_sort",
+    );
     if data.is_empty() {
         return Ok(TableIterator::new(vec![]));
     }
@@ -71,6 +76,23 @@ pub fn pgquant_portfolio_sort(
 #[cfg(feature = "pg_test")]
 #[pg_schema]
 mod tests {
+
+    #[pg_test(error = "pgquant_portfolio_sort: duplicate symbol/date pair for A on 2026-01-01")]
+    fn test_pgquant_portfolio_sort_rejects_duplicate_symbol_date() {
+        let query = "SELECT s::text, DATE '2026-01-01' + i, r::float8
+            FROM (VALUES
+                (1, 'A', 0, 0.01),
+                (2, 'B', 0, 0.02),
+                (3, 'C', 0, 0.03),
+                (4, 'A', 1, 0.04),
+                (5, 'A', 2, 0.02),
+                (6, 'A', 0, 0.05)
+            ) AS v(ord, s, i, r)
+            ORDER BY ord";
+
+        let _ = super::pgquant_portfolio_sort(query, 3).unwrap();
+    }
+
     use super::*;
 
     #[pg_test(

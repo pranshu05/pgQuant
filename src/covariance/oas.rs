@@ -158,12 +158,15 @@ pub fn compute_shrinkage_cov_oas_from_matrix(
 }
 
 pub fn compute_shrinkage_cov_oas_internal(query: &str) -> CovInternalResult {
-    let (symbols, _, returns) =
-        match fetch_and_align_returns_with_validation(query, 3, Some("pgquant_shrinkage_cov_oas"))?
-        {
-            Some(result) => result,
-            None => return Ok(None),
-        };
+    let (symbols, _, returns) = match fetch_and_align_returns_with_validation(
+        query,
+        3,
+        "pgquant_shrinkage_cov_oas",
+        Some("pgquant_shrinkage_cov_oas"),
+    )? {
+        Some(result) => result,
+        None => return Ok(None),
+    };
 
     let covariance =
         compute_shrinkage_cov_oas_from_matrix(returns).unwrap_or_else(|e| pgrx::error!("{}", e));
@@ -448,7 +451,7 @@ mod tests {
         assert_eq!(cov, vec![0.0; 4]);
     }
 
-    #[pg_test(error = "pgquant_shrinkage_cov_oas: Duplicate symbol/date pair")]
+    #[pg_test(error = "pgquant_shrinkage_cov_oas: duplicate symbol/date pair for A on 2026-01-01")]
     fn pg_oas_duplicate_input() {
         let query = format!("{PANEL} UNION ALL SELECT 'A', DATE '2026-01-01', 1::float8");
 
