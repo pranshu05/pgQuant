@@ -97,9 +97,29 @@ jobs:
                   CARGO_PGRX_TEST_PGDATA: /tmp/pgrx-test-data
               run: cargo pgrx test pg${{ matrix.pg-version }}
 
+    installer:
+        name: Installer security tests
+        runs-on: ubuntu-22.04
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: Install test dependencies
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y jq shellcheck
+
+            - name: Check installer syntax
+              run: bash -n install.sh
+
+            - name: Run ShellCheck
+              run: shellcheck install.sh
+
+            - name: Run installer regression tests
+              run: python3 tests/test_installer.py
+
     release:
-        needs: [test, fmt]
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.test.result == 'success' && needs.fmt.result == 'success'
+        needs: [test, fmt, installer]
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.test.result == 'success' && needs.fmt.result == 'success' && needs.installer.result == 'success'
         permissions:
             contents: write
         uses: ./.github/workflows/release.yml

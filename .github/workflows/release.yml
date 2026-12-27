@@ -129,6 +129,17 @@ jobs:
                     zip -j pgquant-v${{ env.VERSION }}-pg${PG_VER}-linux-amd64.zip $SO_FILE $SQL_FILE $CONTROL_FILE
                   done
 
+            - name: Generate SHA256 checksums
+              if: env.SKIP_RELEASE == 'false'
+              run: |
+                  sha256sum \
+                    "pgquant-v${VERSION}-pg15-linux-amd64.zip" \
+                    "pgquant-v${VERSION}-pg16-linux-amd64.zip" \
+                    "pgquant-v${VERSION}-pg17-linux-amd64.zip" \
+                    "pgquant-v${VERSION}-pg18-linux-amd64.zip" \
+                    > SHA256SUMS
+                  sha256sum -c SHA256SUMS
+
             - name: Create GitHub Release
               if: env.SKIP_RELEASE == 'false'
               uses: softprops/action-gh-release@v2
@@ -136,7 +147,10 @@ jobs:
                   tag_name: v${{ env.VERSION }}
                   target_commitish: ${{ github.sha }}
                   name: pgQuant v${{ env.VERSION }}
-                  files: pgquant-v${{ env.VERSION }}-*-linux-amd64.zip
+                  files: |
+                      pgquant-v${{ env.VERSION }}-*-linux-amd64.zip
+                      SHA256SUMS
+                  fail_on_unmatched_files: true
                   generate_release_notes: true
               env:
                   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
