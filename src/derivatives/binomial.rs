@@ -88,9 +88,11 @@ pub fn compute_binomial_american(
     }
 
     let dt = time / steps as f64;
-    let u = (volatility * dt.sqrt()).exp();
+    let sqrt_dt = dt.sqrt();
+    let log_u = volatility * sqrt_dt;
+    let u = log_u.exp();
     let d = 1.0 / u;
-    if !u.is_finite() || !d.is_finite() {
+    if !log_u.is_finite() || !u.is_finite() || !d.is_finite() {
         return Err("Option price overflowed: inputs are too extreme");
     }
 
@@ -109,14 +111,20 @@ pub fn compute_binomial_american(
         }
     };
 
+    let log_spot = spot.ln();
+    let step_log_u = 2.0 * log_u;
+
     // Terminal payoffs across the last level of the tree.
     let n = steps as usize;
-    let mut values: Vec<f64> = (0..=n)
-        .map(|j| {
-            let price = spot * u.powi(n as i32 - 2 * j as i32);
-            intrinsic(price)
-        })
-        .collect();
+    let n_f64 = n as f64;
+    let mut values: Vec<f64> = Vec::with_capacity(n + 1);
+    for j in 0..=n {
+        let price = (log_spot + n_f64 * log_u - (j as f64) * step_log_u).exp();
+        if !price.is_finite() {
+            return Err("Option price overflowed: inputs are too extreme");
+        }
+        values.push(intrinsic(price));
+    }
 
     // Walk backwards with early exercise at every node. Node (level, j) has
     // j down-moves; its children are (level+1, j) on an up-move (index j)
@@ -124,13 +132,16 @@ pub fn compute_binomial_american(
     for level in (0..n).rev() {
         #[cfg(not(test))]
         pgrx::check_for_interrupts!();
+        let level_f64 = level as f64;
         for j in 0..=level {
-            let price = spot * u.powi(level as i32 - 2 * j as i32);
+            let price = (log_spot + level_f64 * log_u - (j as f64) * step_log_u).exp();
+            if !price.is_finite() {
+                return Err("Option price overflowed: inputs are too extreme");
+            }
             let continuation = discount * (p * values[j] + (1.0 - p) * values[j + 1]);
             values[j] = continuation.max(intrinsic(price));
         }
     }
-
     Ok(values[0])
 }
 
@@ -358,6 +369,20 @@ mod unit_tests {
         let err =
             compute_binomial_american(100.0, 100.0, 1.0, 0.05, 1e308, true, 0.0, 500).unwrap_err();
         assert_eq!(err, "Option price overflowed: inputs are too extreme");
+    }
+#[test]
+    fn test_terminal_overflow_convergence_threshold() {
+        let steps_6000 =
+            compute_binomial_american(100.0, 100.0, 10.0, 0.05, 3.0, true, 0.0, 6000).unwrap();
+        let steps_2000 =
+            compute_binomial_american(100.0, 100.0, 10.0, 0.05, 3.0, true, 0.0, 2000).unwrap();
+        assert!(steps_6000.is_finite() && steps_2000.is_finite());
+        assert!(
+            (steps_6000 - steps_2000).abs() < 1e-1,
+            "steps_6000 = {}, steps_2000 = {}",
+            steps_6000,
+            steps_2000
+        );
     }
 }
 
