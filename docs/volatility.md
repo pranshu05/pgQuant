@@ -86,7 +86,11 @@ GARCH adds a second channel. EWMA says "variance is a weighted average of past s
 - `alpha` is the reaction to the last squared return. A large `alpha` means shocks hit volatility hard.
 - `beta` is persistence. `alpha + beta` close to one means volatility is slow to forget; the fit is constrained to keep `alpha + beta < 1`, so the variance is stationary.
 
-Both variants are fitted by maximum likelihood on zero-mean returns, so subtract a mean first if your series has a drift you care about. Estimation needs at least ten observations, and with only a few dozen the parameters will be unstable no matter what the fit reports.
+The normal and Student-t estimators both assume a **zero conditional mean**. Given past returns, the expected next return is zero. Both functions fit the model by maximum likelihood using the returns as supplied. Each squared return enters both the likelihood and the variance update.
+
+Welford's algorithm uses a running mean to compute the sample variance that starts the recursion. Neither estimator subtracts that mean from the returns before fitting. If you want to remove a constant drift, subtract it from each return before calling either function.
+
+Estimation needs at least ten observations. Parameter estimates can be unstable in small samples.
 
 ### `pgquant_garch11_normal(returns DOUBLE PRECISION[])`
 - **Arguments:** `returns`, at least ten observations.
