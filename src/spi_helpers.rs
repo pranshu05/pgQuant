@@ -104,7 +104,7 @@ pub fn fetch_factor_panel(query: &str) -> Result<Vec<FactorPanelRow>, pgrx::spi:
             } else {
                 row.get::<f64>(6)?
             }
-            .unwrap_or(1.0); // Default to 1.0 if null for equal-weighting
+            .unwrap_or_else(|| pgrx::error!("weight column cannot be null"));
 
             results.push((symbol, date, ret, b1, b2, weight));
         }
@@ -236,27 +236,43 @@ mod tests {
         assert_eq!(results[0].5, 2.5);
     }
 
-    #[pg_test]
+    #[pg_test(error = "weight column cannot be null")]
     fn test_fetch_factor_panel_numeric_ret_null_weight() {
-        // Column types are resolved independently: numeric return, double
-        // precision weight, and a null weight falls back to equal-weighting.
         Spi::run(
             "CREATE TEMP TABLE test_panel_mixed
-                 (symbol text, date date, ret numeric, bucket1 int, bucket2 int, weight double precision);",
+             (symbol text, date date, ret numeric,
+              bucket1 int, bucket2 int, weight double precision);",
         )
         .unwrap();
+
         Spi::run(
             "INSERT INTO test_panel_mixed VALUES
-                ('A', '2026-01-01', 0.25, 1, 2, NULL);",
+            ('A', '2026-01-01', 0.25, 1, 2, NULL);",
         )
         .unwrap();
 
         let query = "SELECT symbol, date, ret, bucket1, bucket2, weight FROM test_panel_mixed";
-        let results = fetch_factor_panel(query).expect("Failed to fetch mixed factor panel");
+        let _ = fetch_factor_panel(query);
+    }
 
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].2, 0.25);
-        assert_eq!(results[0].5, 1.0);
+    #[pg_test(error = "weight column cannot be null")]
+    fn test_fetch_factor_panel_null_numeric_weight() {
+        Spi::run(
+            "CREATE TEMP TABLE test_panel_null_numeric
+                 (symbol text, date date, ret double precision,
+                  bucket1 int, bucket2 int, weight numeric);",
+        )
+        .unwrap();
+
+        Spi::run(
+            "INSERT INTO test_panel_null_numeric VALUES
+                ('A', '2026-01-01', 0.25, 1, 2, NULL);",
+        )
+        .unwrap();
+
+        let query =
+            "SELECT symbol, date, ret, bucket1, bucket2, weight FROM test_panel_null_numeric";
+        let _ = fetch_factor_panel(query);
     }
 
     #[pg_test]
