@@ -51,6 +51,8 @@ The input to all four functions is a panel you have already bucketed, with one r
 | `btm_bucket` | `INT` | `1` growth, `2` neutral, `3` value. For WML this column carries the momentum bucket, `1` losers, `2` neutral, `3` winners |
 | `weight` | `DOUBLE PRECISION` or `NUMERIC` | The weight within the portfolio, usually market cap. A portfolio's return is `sum(return * weight) / sum(weight)`. Weights must not be NULL. For equal-weighted portfolios, explicitly supply `1.0` for each row. |
 
+Size buckets must be 1 or 2, and book-to-market or momentum buckets must be between 1 and 3. Invalid buckets raise an error identifying the offending value, symbol and date rather than being silently clamped.
+
 A date only produces a factor if both legs exist. If nothing is in the small group that day, SMB is undefined for that date, and the function says so in one of two ways: `pgquant_construct_smb`, `_hml` and `_wml` **omit** the date, while `pgquant_construct_ff_factors` keeps every date and returns **NULL** for the factor that could not be computed.
 
 ```sql
