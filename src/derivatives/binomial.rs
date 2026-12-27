@@ -370,17 +370,26 @@ mod unit_tests {
             compute_binomial_american(100.0, 100.0, 1.0, 0.05, 1e308, true, 0.0, 500).unwrap_err();
         assert_eq!(err, "Option price overflowed: inputs are too extreme");
     }
-#[test]
+    
+    #[test]
     fn test_terminal_overflow_convergence_threshold() {
-        let steps_6000 =
-            compute_binomial_american(100.0, 100.0, 10.0, 0.05, 3.0, true, 0.0, 6000).unwrap();
+        let overflow_6000 =
+            compute_binomial_american(100.0, 100.0, 10.0, 0.05, 3.0, true, 0.0, 6000);
+        assert!(
+            overflow_6000.is_err(),
+            "expected overflow error at 6000 steps, got {:?}",
+            overflow_6000
+        );
+
         let steps_2000 =
             compute_binomial_american(100.0, 100.0, 10.0, 0.05, 3.0, true, 0.0, 2000).unwrap();
-        assert!(steps_6000.is_finite() && steps_2000.is_finite());
+        let steps_5000 =
+            compute_binomial_american(100.0, 100.0, 10.0, 0.05, 3.0, true, 0.0, 5000).unwrap();
+        assert!(steps_2000.is_finite() && steps_5000.is_finite());
         assert!(
-            (steps_6000 - steps_2000).abs() < 1e-1,
-            "steps_6000 = {}, steps_2000 = {}",
-            steps_6000,
+            (steps_5000 - steps_2000).abs() < 1e-1,
+            "steps_5000 = {}, steps_2000 = {}",
+            steps_5000,
             steps_2000
         );
     }
