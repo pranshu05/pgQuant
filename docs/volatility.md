@@ -117,7 +117,23 @@ The same model with Student-t innovations, which lets the likelihood account for
   ```
   Compare `loglik` between the two variants on the same data: the t version has an extra parameter, so it should score at least as high, and a large gap is evidence the tails matter.
 
+### `pgquant_garch11_forecast(returns DOUBLE PRECISION[], horizon INTEGER DEFAULT 1)`
+Fits the normal-innovation model and forecasts the conditional variance. A second form, `pgquant_garch11_forecast(omega, alpha, beta, returns, horizon)`, uses your parameters without refitting.
+- **Returns:** rows of `(step, variance, volatility)`. Step `0` is the filtered variance at the end of the sample; steps `1..horizon` are forecasts, which converge to `omega / (1 - alpha - beta)`.
+- **Example:**
+  ```sql
+  SELECT step, variance, volatility
+  FROM pgquant_garch11_forecast(
+      0.1, 0.2, 0.5,
+      ARRAY[1,-1,1,-1,1,-1,1,-1,1,-1]::DOUBLE PRECISION[],
+      3
+  );
+  ```
+  The variance starts near `0.601` at step `0` and moves toward `0.333`.
+
 ## Errors
+
+`pgquant_garch11_forecast` requires `horizon >= 1`, at least ten finite returns, `omega > 0`, `alpha >= 0`, `beta >= 0` and `alpha + beta < 1`.
 
 `pgquant_rolling_vol` rejects a window of `1` or less, and rejects any `NaN` or infinite return in the query result rather than skipping the row.
 
