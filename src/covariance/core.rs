@@ -17,6 +17,18 @@ pub(crate) fn fetch_and_align_returns_with_dates(
     min_dates: usize,
     reject_invalid: bool,
 ) -> DatedCovInternalResult {
+    fetch_and_align_returns_with_validation(
+        query,
+        min_dates,
+        reject_invalid.then_some("pgquant_rolling_cov_matrix"),
+    )
+}
+
+pub(crate) fn fetch_and_align_returns_with_validation(
+    query: &str,
+    min_dates: usize,
+    strict_function: Option<&str>,
+) -> DatedCovInternalResult {
     let data = crate::spi_helpers::fetch_timeseries(query)?;
     if data.is_empty() {
         return Ok(None);
@@ -28,15 +40,15 @@ pub(crate) fn fetch_and_align_returns_with_dates(
     for (sym, date, val) in data {
         pgrx::check_for_interrupts!();
 
-        if reject_invalid && !val.is_finite() {
-            pgrx::error!("pgquant_rolling_cov_matrix: Returns must contain only finite values");
+        if let Some(function) = strict_function.filter(|_| !val.is_finite()) {
+            pgrx::error!("{}: Returns must contain only finite values", function);
         }
 
         symbols_set.insert(sym.clone());
         let previous = date_map.entry(date).or_default().insert(sym, val);
 
-        if reject_invalid && previous.is_some() {
-            pgrx::error!("pgquant_rolling_cov_matrix: Duplicate symbol/date pair");
+        if let Some(function) = strict_function.filter(|_| previous.is_some()) {
+            pgrx::error!("{}: Duplicate symbol/date pair", function);
         }
     }
 
