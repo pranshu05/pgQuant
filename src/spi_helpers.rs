@@ -1,4 +1,35 @@
 use pgrx::prelude::*;
+use std::collections::HashSet;
+
+/// Finds a duplicate (symbol, date) pair regardless of input order.
+pub(crate) fn find_duplicate_symbol_date<'a>(
+    rows: impl IntoIterator<Item = (&'a str, &'a pgrx::datum::Date)>,
+) -> Option<(&'a str, &'a pgrx::datum::Date)> {
+    let mut seen = HashSet::new();
+
+    for (symbol, date) in rows {
+        if !seen.insert((symbol, date.to_pg_epoch_days())) {
+            return Some((symbol, date));
+        }
+    }
+
+    None
+}
+
+/// Rejects duplicate (symbol, date) pairs in panel inputs.
+pub(crate) fn validate_unique_symbol_dates<'a>(
+    rows: impl IntoIterator<Item = (&'a str, &'a pgrx::datum::Date)>,
+    function: &str,
+) {
+    if let Some((symbol, date)) = find_duplicate_symbol_date(rows) {
+        pgrx::error!(
+            "{}: duplicate symbol/date pair for {} on {}",
+            function,
+            symbol,
+            date
+        );
+    }
+}
 
 /// Returns whether a selected column has the `numeric` type.
 ///
