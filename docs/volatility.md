@@ -44,6 +44,8 @@ An exponentially weighted moving average keeps a running variance estimate and u
 
 Both EWMA functions initialize variance with the first squared return (`r[0] * r[0]`). For a fixed lambda, appending additional returns does not change previously calculated volatility values. This makes the volatility series prefix-stable.
 
+One consequence of that seed is worth knowing so it does not read as a bug: the first update applies `r[0]^2` again to a variance that is already `r[0]^2`, so the first two entries are always identical, `vols[0] == vols[1] == |r[0]|`. The series only starts to move on the third entry, when `r[1]^2` first enters.
+
 ### `pgquant_ewma_vol(returns DOUBLE PRECISION[], lambda DOUBLE PRECISION)`
 - **Arguments:**
   - `returns`: per-period returns in date order.
@@ -54,7 +56,7 @@ Both EWMA functions initialize variance with the first squared return (`r[0] * r
   SELECT round(v::numeric, 7) AS ewma_vol
   FROM unnest(pgquant_ewma_vol(ARRAY[0.01, -0.02, 0.015]::double precision[], 0.94)) AS v;
   ```
-  The first entry is `0.0100000`, the square root of the initial variance `0.0001`. Each subsequent entry is the volatility forecast for the corresponding return, based on previous returns. The variance is emitted before incorporating the current return. The first element uses the initial seed rather than a forecast from earlier observations.
+  The first entry is `0.0100000`, the square root of the initial variance `0.0001`, and the second entry repeats it for the reason above. Each subsequent entry is the volatility forecast for the corresponding return, based on previous returns. The variance is emitted before incorporating the current return. The first element uses the initial seed rather than a forecast from earlier observations.
 
 ### `pgquant_ewma_lambda_mle(returns DOUBLE PRECISION[])`
 Estimates `lambda` from the data instead of guessing it.

@@ -19,9 +19,11 @@ Then, in the database you want to use it from:
 ```sql
 CREATE EXTENSION pgquant;
 
--- Which version is installed, e.g. "pgquant 0.11.4".
+-- Which version is installed, e.g. "pgquant 0.12.0".
 SELECT pgquant_version();
 ```
+
+The script needs `pg_config`, `curl`, `jq`, `sha256sum` and `unzip`, and verifies the downloaded archive against the release's `SHA256SUMS` before installing it.
 
 Release zips for each PostgreSQL major version, and the `cargo-pgrx` build from source, are covered in the [installation section of the README](https://github.com/pranshu05/pgQuant#installation).
 
