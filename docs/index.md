@@ -19,7 +19,7 @@ Then, in the database you want to use it from:
 ```sql
 CREATE EXTENSION pgquant;
 
--- Which version is installed, e.g. "pgquant 0.11.3".
+-- Which version is installed, e.g. "pgquant 0.11.4".
 SELECT pgquant_version();
 ```
 

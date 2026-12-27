@@ -14,7 +14,7 @@ The set-returning functions in this module do not read a table. They take one `T
 | `date` | `DATE` | The observation date |
 | `price` | `DOUBLE PRECISION` or `NUMERIC` | The price on that date |
 
-Because pgQuant reads the query's output rather than a table, it works with whatever storage you already have, and it never needs a schema of its own. Two details matter in practice:
+Because pgQuant reads the query's output rather than a table, it works with whatever storage you already have, and it never needs a schema of its own. Three details matter in practice:
 
 - Rows are sorted internally by `symbol` and then `date` before any return is computed. Your `ORDER BY` is not load-bearing, but writing `ORDER BY symbol, date` keeps the query readable and makes the intent obvious to the next person.
 - Each `(symbol, date)` combination must be unique. Duplicate observations, including identical prices, raise an error identifying the symbol and date. Different symbols may share the same date.
