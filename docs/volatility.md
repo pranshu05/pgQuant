@@ -38,7 +38,7 @@ The window is maintained with mergeable centred moments rather than a subtractiv
 
 An exponentially weighted moving average keeps a running variance estimate and updates it with each new return:
 
-`var_t = lambda * var_t-1 + (1 - lambda) * r_t^2`
+`var_t = lambda * var_t-1 + (1 - lambda) * r_t-1^2`
 
 `lambda` is the decay. At `0.94`, the RiskMetrics default, a return's weight halves roughly every eleven periods, so the estimate tracks recent turbulence instead of averaging it away. Lower `lambda` reacts faster and is noisier; higher `lambda` is smoother and slower.
 
@@ -54,13 +54,13 @@ Both EWMA functions initialize variance with the first squared return (`r[0] * r
   SELECT round(v::numeric, 7) AS ewma_vol
   FROM unnest(pgquant_ewma_vol(ARRAY[0.01, -0.02, 0.015]::double precision[], 0.94)) AS v;
   ```
-  The first entry is `0.0100000`, the square root of the initial variance `0.0001`. Each subsequent entry updates the variance using the corresponding return before emitting its square root.
+  The first entry is `0.0100000`, the square root of the initial variance `0.0001`. Each subsequent entry is the volatility forecast for the corresponding return, based on previous returns. The variance is emitted before incorporating the current return. The first element uses the initial seed rather than a forecast from earlier observations.
 
 ### `pgquant_ewma_lambda_mle(returns DOUBLE PRECISION[])`
 Estimates `lambda` from the data instead of guessing it.
 - **Arguments:** `returns`, at least three observations.
 - **Returns:** `DOUBLE PRECISION`, the `lambda` in `[0.01, 0.9999]` that maximises the Gaussian log-likelihood of the EWMA variance model.
-- **Method:** Brent's method on a bounded one-dimensional search. The initial variance is the first squared return, matching `pgquant_ewma_vol`. The likelihood scores the first observation against this initial variance before applying the existing recursion. If the current variance is non-positive, the likelihood uses the existing floor of `1e-12`.
+- **Method:** Brent's method on a bounded one-dimensional search. The initial variance is the first squared return, matching `pgquant_ewma_vol`. The likelihood scores each observation against its forecast variance before incorporating that observation, matching the timing of `pgquant_ewma_vol`. If the current variance is non-positive, the likelihood uses the existing floor of `1e-12`.
 - **Example:**
   ```sql
   WITH lam AS (

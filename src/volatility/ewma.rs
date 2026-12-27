@@ -8,6 +8,9 @@ fn ewma_initial_variance(returns: &[f64]) -> f64 {
 /// Computes the Exponentially Weighted Moving Average (EWMA) volatility series.
 /// Given an array of returns and a decay factor lambda (e.g., 0.94 for RiskMetrics).
 /// Returns an array of volatilities of the same length.
+/// Index t is the one-step-ahead volatility forecast for return r[t],
+/// emitted before incorporating r[t] into the variance update.
+/// The first element is the absolute value of the first return.
 /// Initial variance is the first squared return, so the series
 /// is prefix-stable for a fixed lambda.
 #[pg_extern]
@@ -31,8 +34,8 @@ pub fn pgquant_ewma_vol(returns: Vec<f64>, lambda: f64) -> Vec<f64> {
     let mut current_var = initial_var;
 
     for r in returns {
-        current_var = lambda * current_var + (1.0 - lambda) * (r * r);
         vol_series.push(current_var.sqrt());
+        current_var = lambda * current_var + (1.0 - lambda) * (r * r);
     }
 
     vol_series
@@ -43,6 +46,9 @@ pub fn pgquant_ewma_vol(returns: Vec<f64>, lambda: f64) -> Vec<f64> {
 /// of the EWMA variance model given observed returns.
 /// Uses the first squared return as the initial variance.
 /// The first observation is scored against this initial variance.
+/// Each observation is scored before its variance update, matching
+/// the forecast timing of pgquant_ewma_vol.
+/// Non-positive variance is floored at 1e-12 for likelihood evaluation.
 #[pg_extern]
 pub fn pgquant_ewma_lambda_mle(returns: Vec<f64>) -> f64 {
     if returns.len() < 3 {
@@ -78,6 +84,25 @@ pub fn pgquant_ewma_lambda_mle(returns: Vec<f64>) -> f64 {
 #[pg_schema]
 mod tests {
     use super::*;
+
+    #[pg_test]
+    fn test_ewma_forecast_timing() {
+        let returns = vec![0.01_f64, -0.02, 0.03, -0.04];
+        let lambda = 0.94_f64;
+        let vols = pgquant_ewma_vol(returns.clone(), lambda);
+
+        assert_eq!(vols.len(), returns.len());
+
+        for i in 1..vols.len() {
+            let expected = lambda * vols[i - 1].powi(2) + (1.0 - lambda) * returns[i - 1].powi(2);
+
+            assert!(
+                (vols[i].powi(2) - expected).abs() < 1e-14,
+                "Incorrect forecast variance at index {}",
+                i
+            );
+        }
+    }
     #[pg_test(error = "pgquant_ewma_lambda_mle: Returns must contain only finite values.")]
     fn test_ewma_lambda_mle_nan_return() {
         pgquant_ewma_lambda_mle(vec![0.01, f64::NAN, 0.03]);
@@ -119,11 +144,11 @@ mod tests {
         let vols = pgquant_ewma_vol(returns.clone(), lambda);
 
         // Initial variance = 0.01^2 = 0.0001.
-        // Subsequent variances = 0.000118 and 0.00012442.
+        // Subsequent forecast variances = 0.0001 and 0.000118.
         assert_eq!(vols.len(), 3);
         assert!((vols[0] - 0.01).abs() < 1e-12);
-        assert!((vols[1] - 0.000118_f64.sqrt()).abs() < 1e-12);
-        assert!((vols[2] - 0.00012442_f64.sqrt()).abs() < 1e-12);
+        assert!((vols[1] - 0.01).abs() < 1e-12);
+        assert!((vols[2] - 0.000118_f64.sqrt()).abs() < 1e-12);
     }
 
     #[pg_test]
