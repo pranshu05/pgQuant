@@ -42,7 +42,7 @@ An exponentially weighted moving average keeps a running variance estimate and u
 
 `lambda` is the decay. At `0.94`, the RiskMetrics default, a return's weight halves roughly every eleven periods, so the estimate tracks recent turbulence instead of averaging it away. Lower `lambda` reacts faster and is noisier; higher `lambda` is smoother and slower.
 
-The recursion needs a starting variance. pgQuant seeds it with the sample variance of the whole array rather than zero, which avoids the first few estimates being dragged towards nothing.
+Both EWMA functions initialize variance with the first squared return (`r[0] * r[0]`). For a fixed lambda, appending additional returns does not change previously calculated volatility values. This makes the volatility series prefix-stable.
 
 ### `pgquant_ewma_vol(returns DOUBLE PRECISION[], lambda DOUBLE PRECISION)`
 - **Arguments:**
@@ -54,13 +54,13 @@ The recursion needs a starting variance. pgQuant seeds it with the sample varian
   SELECT round(v::numeric, 7) AS ewma_vol
   FROM unnest(pgquant_ewma_vol(ARRAY[0.01, -0.02, 0.015]::double precision[], 0.94)) AS v;
   ```
-  The first entry is `0.0185157`: the seeded variance `0.000358333` blended once with the first squared return `0.0001`, then square-rooted. Each later entry depends on the ones before it, so the series is order-dependent in a way a rolling window is not.
+  The first entry is `0.0100000`, the square root of the initial variance `0.0001`. Each subsequent entry updates the variance using the corresponding return before emitting its square root.
 
 ### `pgquant_ewma_lambda_mle(returns DOUBLE PRECISION[])`
 Estimates `lambda` from the data instead of guessing it.
 - **Arguments:** `returns`, at least three observations.
 - **Returns:** `DOUBLE PRECISION`, the `lambda` in `[0.01, 0.9999]` that maximises the Gaussian log-likelihood of the EWMA variance model.
-- **Method:** Brent's method on a bounded one-dimensional search.
+- **Method:** Brent's method on a bounded one-dimensional search. The initial variance is the first squared return, matching `pgquant_ewma_vol`. The likelihood scores the first observation against this initial variance before applying the existing recursion. If the current variance is non-positive, the likelihood uses the existing floor of `1e-12`.
 - **Example:**
   ```sql
   WITH lam AS (

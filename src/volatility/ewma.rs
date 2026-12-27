@@ -1,9 +1,15 @@
 use crate::mle::optimize_mle_1d;
 use pgrx::prelude::*;
 
+fn ewma_initial_variance(returns: &[f64]) -> f64 {
+    returns[0] * returns[0]
+}
+
 /// Computes the Exponentially Weighted Moving Average (EWMA) volatility series.
 /// Given an array of returns and a decay factor lambda (e.g., 0.94 for RiskMetrics).
 /// Returns an array of volatilities of the same length.
+/// Initial variance is the first squared return, so the series
+/// is prefix-stable for a fixed lambda.
 #[pg_extern]
 pub fn pgquant_ewma_vol(returns: Vec<f64>, lambda: f64) -> Vec<f64> {
     if returns.is_empty() {
@@ -18,21 +24,8 @@ pub fn pgquant_ewma_vol(returns: Vec<f64>, lambda: f64) -> Vec<f64> {
         pgrx::error!("pgquant_ewma_vol: Returns must contain only finite values.");
     }
 
-    // Initialize with sample variance of the provided series
-    // If n=1, use return^2
-    let initial_var = if returns.len() > 1 {
-        let mut mean = 0.0;
-        let mut m2 = 0.0;
-        for (i, &r) in returns.iter().enumerate() {
-            let n_f = i as f64 + 1.0;
-            let delta = r - mean;
-            mean += delta / n_f;
-            m2 += delta * (r - mean);
-        }
-        m2 / (returns.len() as f64 - 1.0)
-    } else {
-        returns[0] * returns[0]
-    };
+    // Seed with the first squared return to avoid look-ahead bias.
+    let initial_var = ewma_initial_variance(&returns);
 
     let mut vol_series = Vec::with_capacity(returns.len());
     let mut current_var = initial_var;
@@ -48,6 +41,8 @@ pub fn pgquant_ewma_vol(returns: Vec<f64>, lambda: f64) -> Vec<f64> {
 /// Estimates the optimal EWMA lambda via MLE using Brent's method.
 /// Returns the lambda that maximizes the Gaussian log-likelihood
 /// of the EWMA variance model given observed returns.
+/// Uses the first squared return as the initial variance.
+/// The first observation is scored against this initial variance.
 #[pg_extern]
 pub fn pgquant_ewma_lambda_mle(returns: Vec<f64>) -> f64 {
     if returns.len() < 3 {
@@ -57,16 +52,8 @@ pub fn pgquant_ewma_lambda_mle(returns: Vec<f64>) -> f64 {
         pgrx::error!("pgquant_ewma_lambda_mle: Returns must contain only finite values.");
     }
 
-    // Initialize variance as sample variance of all returns using Welford's algorithm
-    let mut mean = 0.0;
-    let mut m2 = 0.0;
-    for (i, &r) in returns.iter().enumerate() {
-        let n_f = i as f64 + 1.0;
-        let delta = r - mean;
-        mean += delta / n_f;
-        m2 += delta * (r - mean);
-    }
-    let initial_var = m2 / (returns.len() as f64 - 1.0);
+    // Use the same initial variance as pgquant_ewma_vol.
+    let initial_var = ewma_initial_variance(&returns);
 
     let init_state = |_lambda| Some(initial_var);
 
@@ -131,14 +118,38 @@ mod tests {
 
         let vols = pgquant_ewma_vol(returns.clone(), lambda);
 
-        // Manual calculation
-        // sum = 0.005, n = 3, sum_sq = 0.0001 + 0.0004 + 0.000225 = 0.000725
-        // initial_var = (0.000725 - 0.000025 / 3) / 2 = (0.000725 - 0.000008333) / 2 = 0.000358333
-        // var_1 = 0.94 * 0.000358333 + 0.06 * 0.0001 = 0.000336833 + 0.000006 = 0.000342833
-        // vol_1 = sqrt(var_1) ≈ 0.0185157
-
+        // Initial variance = 0.01^2 = 0.0001.
+        // Subsequent variances = 0.000118 and 0.00012442.
         assert_eq!(vols.len(), 3);
-        assert!((vols[0] - 0.0185157).abs() < 1e-6);
+        assert!((vols[0] - 0.01).abs() < 1e-12);
+        assert!((vols[1] - 0.000118_f64.sqrt()).abs() < 1e-12);
+        assert!((vols[2] - 0.00012442_f64.sqrt()).abs() < 1e-12);
+    }
+
+    #[pg_test]
+    fn test_ewma_vol_prefix_stability() {
+        let returns = vec![0.01, -0.02, 0.03, 0.005];
+
+        for lambda in [0.5, 0.94, 0.99] {
+            let full = pgquant_ewma_vol(returns.clone(), lambda);
+
+            for k in 0..=returns.len() {
+                let prefix = pgquant_ewma_vol(returns[..k].to_vec(), lambda);
+
+                assert_eq!(prefix.as_slice(), &full[..k]);
+            }
+        }
+    }
+
+    #[pg_test]
+    fn test_ewma_vol_first_observation() {
+        for first in [-0.02_f64, 0.0, 0.02] {
+            for lambda in [0.5, 0.94, 0.99] {
+                let vols = pgquant_ewma_vol(vec![first, 0.03, -0.01], lambda);
+
+                assert!((vols[0] - first.abs()).abs() < 1e-12);
+            }
+        }
     }
 
     #[pg_test]
@@ -222,15 +233,7 @@ mod tests {
             *current_var = lambda * *current_var + (1.0 - lambda) * (r * r);
             ll
         };
-        let mut mean = 0.0;
-        let mut m2 = 0.0;
-        for (i, &r) in returns.iter().enumerate() {
-            let n_f = i as f64 + 1.0;
-            let delta = r - mean;
-            mean += delta / n_f;
-            m2 += delta * (r - mean);
-        }
-        let initial_var = m2 / (returns.len() as f64 - 1.0);
+        let initial_var = returns[0] * returns[0];
         let mut nll_est = 0.0;
         let mut state_est = initial_var;
         for &r in &returns {
@@ -261,5 +264,19 @@ mod tests {
             est,
             nll_high
         );
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn test_ewma_initial_variance() {
+        let expected = 0.02_f64 * 0.02;
+
+        assert_eq!(ewma_initial_variance(&[-0.02]), expected);
+        assert_eq!(ewma_initial_variance(&[-0.02, 0.5, -0.7]), expected);
+        assert_eq!(ewma_initial_variance(&[0.0, 0.1]), 0.0);
     }
 }
