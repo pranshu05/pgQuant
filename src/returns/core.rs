@@ -140,7 +140,7 @@ fn find_duplicate_price_date(
     timeseries
         .windows(2)
         .find(|pair| {
-            pair[0].0 == pair[1].0 && pair[0].1 == pair[1].1
+            pair[0].0 == pair[1].0 && pair[0].1.to_pg_epoch_days() == pair[1].1.to_pg_epoch_days()
         })
         .map(|pair| &pair[1])
 }
@@ -346,7 +346,7 @@ mod unit_tests {
         let duplicate = find_duplicate_price_date(&rows).unwrap();
 
         assert_eq!(duplicate.0, "A");
-        assert_eq!(duplicate.1, d2);
+        assert_eq!(duplicate.1.to_pg_epoch_days(), d2.to_pg_epoch_days());
     }
 
     #[test]
