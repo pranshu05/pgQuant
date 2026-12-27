@@ -1,7 +1,7 @@
 use nalgebra::{DMatrix, SymmetricEigen};
 
 const TOLERANCE_FACTOR: f64 = 8.0;
-const SYMMETRY_TOLERANCE: f64 = 8.0 * f64::EPSILON;
+const SYMMETRY_TOLERANCE: f64 = 1e-8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CovarianceStatus {
@@ -91,15 +91,11 @@ pub fn compute_covariance_diagnostics(cov_matrix: &[f64]) -> Result<CovarianceDi
                 continue;
             }
 
-            let diagonal_scale = (cov_matrix[i * n + i].abs().sqrt()
-                * cov_matrix[j * n + j].abs().sqrt())
-            .min(f64::MAX);
+            let gap = (a - b).abs();
+            let diagonal_scale =
+                cov_matrix[i * n + i].abs().sqrt() * cov_matrix[j * n + j].abs().sqrt();
 
-            let pair_scale = a.abs().max(b.abs()).max(diagonal_scale);
-
-            let relative_gap = (a / pair_scale - b / pair_scale).abs();
-
-            if relative_gap > SYMMETRY_TOLERANCE {
+            if gap > SYMMETRY_TOLERANCE * diagonal_scale {
                 return Err("Covariance matrix must be symmetric.".into());
             }
         }
@@ -333,6 +329,42 @@ mod unit_tests {
         ] {
             assert!(compute_covariance_diagnostics(&matrix).is_err());
         }
+    }
+
+    #[test]
+    fn symmetry_review_accepts_portfolio_roundoff() {
+        for scale in [1e-300, 1.0, 1e300] {
+            for gap in [1e-13, 5e-9] {
+                let result = diagnose(&[scale, 0.5 * scale, (0.5 + gap) * scale, scale]);
+
+                assert_eq!(result.status, CovarianceStatus::PositiveDefinite);
+                assert_eq!(result.numerical_rank, 2);
+                assert_close(result.min_eigenvalue / scale, 0.5 - gap * 0.5);
+                assert_close(result.max_eigenvalue / scale, 1.5 + gap * 0.5);
+            }
+        }
+    }
+
+    #[test]
+    fn symmetry_review_rejects_excessive_asymmetry() {
+        for scale in [1e-300, 1.0, 1e300] {
+            let matrix = [scale, 0.5 * scale, (0.5 + 2e-8) * scale, scale];
+
+            assert_eq!(
+                compute_covariance_diagnostics(&matrix).unwrap_err(),
+                "Covariance matrix must be symmetric."
+            );
+        }
+    }
+
+    #[test]
+    fn symmetry_review_rejects_zero_variance_asymmetry() {
+        let matrix = [0.0, 0.5, 0.5 + f64::EPSILON, 1.0];
+
+        assert_eq!(
+            compute_covariance_diagnostics(&matrix).unwrap_err(),
+            "Covariance matrix must be symmetric."
+        );
     }
 
     #[test]

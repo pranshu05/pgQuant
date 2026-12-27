@@ -273,9 +273,13 @@ matrices. NULL does not necessarily imply mathematical singularity.
 - Empty arrays, nonsquare flattened lengths, NULL elements and nonfinite
   values raise errors.
 - A NULL array argument produces no rows.
-- Symmetry is checked with a relative tolerance of eight machine epsilons,
-  scaled by the maximum absolute paired entry or the geometric mean of
-  the absolute diagonal entries, whichever is larger.
+- Symmetry uses the same tolerance as `pgquant_portfolio_var_es`:
+  the absolute difference between paired entries must not exceed
+  `1e-8` times the geometric mean of the absolute diagonal entries.
+  This symmetry tolerance is separate from the spectral tolerance
+  used for classification and numerical rank.
+- `pgquant_risk_parity_optimize` and `pgquant_hrp_optimize` currently
+  use an absolute symmetry tolerance of `1e-10`.
 - Differences within the symmetry tolerance are averaged before
   decomposition. Larger asymmetries raise errors.
 - Normalization that rounds a nonzero entry to zero raises an error.
