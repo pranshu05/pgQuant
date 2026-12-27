@@ -8,6 +8,9 @@ fn ewma_initial_variance(returns: &[f64]) -> f64 {
 /// Computes the Exponentially Weighted Moving Average (EWMA) volatility series.
 /// Given an array of returns and a decay factor lambda (e.g., 0.94 for RiskMetrics).
 /// Returns an array of volatilities of the same length.
+/// Index t is the one-step-ahead volatility forecast for return r[t],
+/// emitted before incorporating r[t] into the variance update.
+/// The first element is the absolute value of the first return.
 /// Initial variance is the first squared return, so the series
 /// is prefix-stable for a fixed lambda.
 #[pg_extern]
@@ -43,6 +46,9 @@ pub fn pgquant_ewma_vol(returns: Vec<f64>, lambda: f64) -> Vec<f64> {
 /// of the EWMA variance model given observed returns.
 /// Uses the first squared return as the initial variance.
 /// The first observation is scored against this initial variance.
+/// Each observation is scored before its variance update, matching
+/// the forecast timing of pgquant_ewma_vol.
+/// Non-positive variance is floored at 1e-12 for likelihood evaluation.
 #[pg_extern]
 pub fn pgquant_ewma_lambda_mle(returns: Vec<f64>) -> f64 {
     if returns.len() < 3 {
@@ -138,11 +144,11 @@ mod tests {
         let vols = pgquant_ewma_vol(returns.clone(), lambda);
 
         // Initial variance = 0.01^2 = 0.0001.
-        // Subsequent variances = 0.000118 and 0.00012442.
+        // Subsequent forecast variances = 0.0001 and 0.000118.
         assert_eq!(vols.len(), 3);
         assert!((vols[0] - 0.01).abs() < 1e-12);
-        assert!((vols[1] - 0.000118_f64.sqrt()).abs() < 1e-12);
-        assert!((vols[2] - 0.00012442_f64.sqrt()).abs() < 1e-12);
+        assert!((vols[1] - 0.01).abs() < 1e-12);
+        assert!((vols[2] - 0.000118_f64.sqrt()).abs() < 1e-12);
     }
 
     #[pg_test]
