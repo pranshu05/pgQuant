@@ -192,6 +192,107 @@ At the default `0.94`, roughly the last fifty observations carry most of the wei
   );
   ```
 
+## Covariance diagnostics
+
+Covariance matrices may be singular or poorly conditioned, particularly
+when the number of assets is large relative to the number of observations.
+Spectral diagnostics help identify these properties before risk analysis
+or portfolio optimization.
+
+### `pgquant_covariance_diagnostics(cov_matrix DOUBLE PRECISION[])`
+
+Accepts covariance entries in flattened row-major storage order.
+The number of elements must be a nonzero perfect square.
+Array shape metadata and lower bounds do not affect interpretation.
+
+Returns one row for a valid non-NULL argument:
+
+| Column | Type | Description |
+| --- | --- | --- |
+| dimension | INTEGER | Inferred matrix dimension. |
+| status | TEXT | Spectral classification. |
+| is_psd | BOOLEAN | Whether the matrix is PSD within tolerance. |
+| numerical_rank | INTEGER | Eigenvalues with absolute magnitude above the threshold. |
+| min_eigenvalue | DOUBLE PRECISION | Smallest computed eigenvalue in the original scale. |
+| max_eigenvalue | DOUBLE PRECISION | Largest computed eigenvalue in the original scale. |
+| condition_number | DOUBLE PRECISION | Maximum to minimum eigenvalue ratio for numerically positive definite matrices; NULL otherwise. |
+| relative_tolerance | DOUBLE PRECISION | Dimensionless relative spectral tolerance. |
+
+The corresponding alias is `pgq_covariance_diagnostics`.
+
+Example:
+
+    SELECT *
+    FROM pgquant_covariance_diagnostics(
+        ARRAY[1.0, 0.0, 0.0, 4.0]::double precision[]
+    );
+
+The matrix has numerical rank 2, eigenvalues 1 and 4, and
+condition number 4.
+
+A symmetric matrix is not necessarily positive semidefinite:
+
+    SELECT *
+    FROM pgquant_covariance_diagnostics(
+        ARRAY[
+            1.0, 0.9, 0.9,
+            0.9, 1.0, -0.9,
+            0.9, -0.9, 1.0
+        ]::double precision[]
+    );
+
+Its eigenvalues are approximately -0.8, 1.9 and 1.9.
+The result is `non_psd`, with rank 3 and a NULL condition number.
+
+The function also accepts the flattened matrix returned by covariance
+estimators such as `pgquant_shrinkage_cov_oas_matrix`.
+
+### Numerical classification
+
+The matrix is normalized using its largest absolute entry.
+The relative tolerance is eight times the matrix dimension times
+machine epsilon. The spectral threshold is this relative tolerance
+multiplied by the largest absolute normalized eigenvalue.
+
+- `positive_definite`: smallest eigenvalue exceeds the threshold.
+- `non_psd`: smallest eigenvalue is below the negative threshold.
+- `numerically_singular`: neither of the above.
+
+Numerical rank counts eigenvalues whose absolute magnitudes exceed
+the threshold, including negative eigenvalues for non-PSD matrices.
+
+A zero matrix has rank zero and is numerically singular.
+Small negative eigenvalues within tolerance may be classified as PSD.
+The classification is numerical, not a proof of exact PSD.
+
+Condition numbers are returned only for numerically positive definite
+matrices. NULL does not necessarily imply mathematical singularity.
+
+### Validation and numerical limits
+
+- Empty arrays, nonsquare flattened lengths, NULL elements and nonfinite
+  values raise errors.
+- A NULL array argument produces no rows.
+- Symmetry uses the same tolerance as `pgquant_portfolio_var_es`:
+  the absolute difference between paired entries must not exceed
+  `1e-8` times the geometric mean of the absolute diagonal entries.
+  This symmetry tolerance is separate from the spectral tolerance
+  used for classification and numerical rank.
+- `pgquant_risk_parity_optimize` and `pgquant_hrp_optimize` currently
+  use an absolute symmetry tolerance of `1e-10`.
+- Differences within the symmetry tolerance are averaged before
+  decomposition. Larger asymmetries raise errors.
+- Normalization that rounds a nonzero entry to zero raises an error.
+- Eigenvalue overflow, unrepresentable nonzero rescaled eigenvalues and
+  eigensolver non-convergence raise errors.
+
+Dense spectral decomposition has cubic computational complexity and
+quadratic matrix storage in the usual dense-matrix complexity model.
+The eigensolver has a finite iteration budget.
+
+The function diagnoses matrices without changing existing portfolio
+risk or optimization behavior.
+
 ## Errors
 
 Every function on this page needs at least two symbols and raises an error if the query returns fewer.
