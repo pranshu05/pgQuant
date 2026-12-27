@@ -1,3 +1,4 @@
+use super::validation::is_symmetric;
 use clarabel::algebra::*;
 use clarabel::solver::*;
 use pgrx::prelude::*;
@@ -112,6 +113,10 @@ pub fn pgquant_mv_optimize_constrained(
         pgrx::error!("Objective inputs must be finite.");
     }
 
+    if !is_symmetric(&cov_matrix, n) {
+        pgrx::error!("Covariance matrix must be symmetric.");
+    }
+
     let (p_mat, q) = build_objective(&returns, &cov_matrix, risk_free_rate, risk_aversion);
 
     if q.iter().any(|v| !v.is_finite()) {
@@ -217,6 +222,16 @@ mod unit_tests {
 #[pg_schema]
 mod tests {
     use super::*;
+
+    #[pg_test(error = "Covariance matrix must be symmetric.")]
+    fn test_constrained_rejects_asymmetric_covariance() {
+        let _ = pgquant_mv_optimize_constrained(
+            vec![0.10, 0.12],
+            vec![0.04, 0.01, 0.03, 0.05],
+            0.02,
+            2.0,
+        );
+    }
 
     #[pg_test]
     fn test_pgquant_mv_optimize_constrained() {
