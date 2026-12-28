@@ -217,6 +217,26 @@ pub fn pgq_es_historical(returns: Vec<f64>, confidence: f64) -> f64 {
     crate::risk::var_es::pgquant_es_historical(returns, confidence)
 }
 
+/// `pgq_` alias for [`crate::risk::var_es::pgquant_var_fhs`].
+#[pg_extern]
+pub fn pgq_var_fhs(
+    returns: Vec<f64>,
+    confidence: default!(f64, 0.95),
+    lambda: default!(f64, 0.94),
+) -> f64 {
+    crate::risk::var_es::pgquant_var_fhs(returns, confidence, lambda)
+}
+
+/// `pgq_` alias for [`crate::risk::var_es::pgquant_es_fhs`].
+#[pg_extern]
+pub fn pgq_es_fhs(
+    returns: Vec<f64>,
+    confidence: default!(f64, 0.95),
+    lambda: default!(f64, 0.94),
+) -> f64 {
+    crate::risk::var_es::pgquant_es_fhs(returns, confidence, lambda)
+}
+
 /// `pgq_` alias for [`crate::risk::var_es::pgquant_var_cf`].
 #[pg_extern]
 pub fn pgq_var_cf(returns: Vec<f64>, confidence: f64) -> f64 {
@@ -423,6 +443,27 @@ pub fn pgq_covariance_diagnostics(
     ),
 > {
     crate::covariance::diagnostics_sql::pgquant_covariance_diagnostics(cov_matrix)
+}
+
+/// `pgq_` alias for [`crate::covariance::nearest_correlation_sql::pgquant_nearest_correlation`].
+#[pg_extern(strict)]
+pub fn pgq_nearest_correlation(
+    input_matrix: pgrx::Array<'_, f64>,
+    tolerance: default!(f64, 0.000000000001),
+    max_iterations: default!(i32, 4000),
+) -> TableIterator<
+    'static,
+    (
+        name!(corr_matrix, Vec<f64>),
+        name!(iterations, i32),
+        name!(frobenius_distance, f64),
+    ),
+> {
+    crate::covariance::nearest_correlation_sql::pgquant_nearest_correlation(
+        input_matrix,
+        tolerance,
+        max_iterations,
+    )
 }
 
 /// `pgq_` alias for [`crate::covariance::oas::pgquant_shrinkage_cov_oas`].
@@ -1031,6 +1072,32 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(var, var_alias);
+
+        let fhs_aliases_match = Spi::get_one::<bool>(
+            "SELECT
+                pgquant_var_fhs(ARRAY[0.02,-0.04,-0.01]::float8[])
+                = pgq_var_fhs(ARRAY[0.02,-0.04,-0.01]::float8[])
+                AND
+                pgquant_es_fhs(ARRAY[0.02,-0.04,-0.01]::float8[])
+                = pgq_es_fhs(ARRAY[0.02,-0.04,-0.01]::float8[])
+                AND
+                pgquant_var_fhs(
+                    ARRAY[0.02,-0.04,-0.01]::float8[], 0.5, 0.5
+                )
+                = pgq_var_fhs(
+                    ARRAY[0.02,-0.04,-0.01]::float8[], 0.5, 0.5
+                )
+                AND
+                pgquant_es_fhs(
+                    ARRAY[0.02,-0.04,-0.01]::float8[], 0.5, 0.5
+                )
+                = pgq_es_fhs(
+                    ARRAY[0.02,-0.04,-0.01]::float8[], 0.5, 0.5
+                )",
+        )
+        .unwrap();
+
+        assert_eq!(fhs_aliases_match, Some(true));
 
         let ewma: Vec<f64> =
             Spi::get_one::<Vec<f64>>("SELECT pgquant_ewma_vol(ARRAY[0.01,-0.02,0.005], 0.94)")

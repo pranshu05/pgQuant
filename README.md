@@ -21,7 +21,7 @@ pgQuant is a PostgreSQL extension written in Rust with `pgrx` that brings quanti
 - `pgquant_cumulative_simple_return`, `pgquant_cumulative_log_return`, `pgquant_annualize_simple`, `pgquant_annualize_log`.
 
 **Risk** ([docs/risk.md](docs/risk.md))
-- Value at Risk and expected shortfall: historical (`pgquant_var_historical`, `pgquant_es_historical`), Gaussian (`pgquant_var_gaussian`, `pgquant_es_gaussian`), Student-t (`pgquant_var_t`, `pgquant_es_t`), and Cornish-Fisher with skew and excess kurtosis (`pgquant_var_cf`, `pgquant_es_cf`).
+- Value at Risk and expected shortfall: historical (`pgquant_var_historical`, `pgquant_es_historical`), filtered historical simulation (`pgquant_var_fhs`, `pgquant_es_fhs`), Gaussian (`pgquant_var_gaussian`, `pgquant_es_gaussian`), Student-t (`pgquant_var_t`, `pgquant_es_t`), and Cornish-Fisher with skew and excess kurtosis (`pgquant_var_cf`, `pgquant_es_cf`).
 - Gaussian VaR and ES of a portfolio from its weights and a covariance matrix (`pgquant_portfolio_var_es`).
 - Rolling VaR and ES over a window (`pgquant_rolling_var_es`) and VaR backtesting (`pgquant_var_backtest`).
 - Drawdown and risk-adjusted ratios: `pgquant_max_drawdown`, `pgquant_drawdown_stats`, `pgquant_calmar`, `pgquant_sharpe`, `pgquant_sortino`, `pgquant_alpha`, `pgquant_beta`, `pgquant_tracking_error`, `pgquant_information_ratio`.
@@ -38,6 +38,7 @@ pgQuant is a PostgreSQL extension written in Rust with `pgrx` that brings quanti
 - Oracle Approximating Shrinkage (`pgquant_shrinkage_cov_oas`, `pgquant_shrinkage_cov_oas_matrix`).
 - EWMA (RiskMetrics-style) covariance (`pgquant_ewma_cov`, `pgquant_ewma_cov_matrix`).
 - Spectral covariance diagnostics for PSD classification, numerical rank, eigenvalues and conditioning (`pgquant_covariance_diagnostics`).
+- Nearest correlation matrix repair by Higham's alternating projections, for correlation matrices that are not positive semidefinite (`pgquant_nearest_correlation`).
 
 **Factors** ([docs/factors.md](docs/factors.md))
 - Cross-sectional portfolio sorts (`pgquant_portfolio_sort`) and SMB, HML, WML and combined factor construction (`pgquant_construct_smb`, `pgquant_construct_hml`, `pgquant_construct_wml`, `pgquant_construct_ff_factors`).
