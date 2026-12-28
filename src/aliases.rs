@@ -1251,3 +1251,42 @@ mod tests {
         );
     }
 }
+
+/// `pgq_` alias for [`crate::covariance::rmt::pgquant_cov_rmt`].
+#[pg_extern]
+pub fn pgq_cov_rmt(
+    query: &str,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(symbol1, String),
+            name!(symbol2, String),
+            name!(covariance, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::covariance::rmt::pgquant_cov_rmt(query)
+}
+
+/// `pgq_` alias for [`crate::covariance::rmt::pgquant_rmt_spectrum`].
+#[allow(clippy::type_complexity)]
+#[pg_extern]
+pub fn pgq_rmt_spectrum(
+    query: &str,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(lambda_plus, f64),
+            name!(n_signal, i32),
+            name!(n_noise, i32),
+            name!(n_symbols, i32),
+            name!(n_dates, i32),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::covariance::rmt::pgquant_rmt_spectrum(query)
+}

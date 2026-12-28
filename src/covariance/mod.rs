@@ -7,3 +7,5 @@ pub mod nearest_correlation;
 pub mod nearest_correlation_sql;
 pub mod oas;
 pub mod rolling;
+
+pub mod rmt;
