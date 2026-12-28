@@ -301,7 +301,7 @@ fn validate_portfolio_weights(weights: &[f64]) -> Result<(), &'static str> {
 /// Computes weighted simple returns and cumulative portfolio growth.
 ///
 /// Weights correspond to symbols in alphabetical order.
-/// Only dates with returns for every symbol are included.
+/// Prices are aligned on common dates before computing returns.
 fn compute_portfolio_returns<D: Ord + Copy + std::fmt::Display>(
     mut prices: Vec<(String, D, f64)>,
     weights: &[f64],
@@ -326,54 +326,60 @@ fn compute_portfolio_returns<D: Ord + Copy + std::fmt::Display>(
 
     prices.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
 
-    let mut returns_by_date: BTreeMap<D, BTreeMap<String, f64>> = BTreeMap::new();
+    let mut prices_by_date: BTreeMap<D, BTreeMap<String, f64>> = BTreeMap::new();
 
-    for pair in prices.windows(2) {
-        let previous = &pair[0];
-        let current = &pair[1];
-
-        if previous.0 != current.0 {
-            continue;
+    for (symbol, date, price) in prices {
+        if !price.is_finite() || price <= 0.0 {
+            return Err(format!(
+                "pgquant_portfolio_returns: price for {} on {} must be strictly positive and finite",
+                symbol, date
+            ));
         }
 
-        if previous.1 == current.1 {
+        if prices_by_date
+            .entry(date)
+            .or_default()
+            .insert(symbol, price)
+            .is_some()
+        {
             return Err("Duplicate symbol/date pair in portfolio prices".to_string());
         }
-
-        let simple_return =
-            compute_simple_return(current.2, previous.2).map_err(|e| match e {
-                PriceError::InvalidCurrentPrice => format!(
-                    "pgquant_portfolio_returns: price for {} on {} must be strictly positive and finite",
-                    current.0, current.1
-                ),
-                PriceError::InvalidPreviousPrice => format!(
-                    "pgquant_portfolio_returns: previous price for {} on {} must be strictly positive and finite",
-                    previous.0, previous.1
-                ),
-            })?;
-
-        returns_by_date
-            .entry(current.1)
-            .or_default()
-            .insert(current.0.clone(), simple_return);
     }
+
+    let aligned_prices: Vec<_> = prices_by_date
+        .into_iter()
+        .filter(|(_, prices)| prices.len() == symbol_weights.len())
+        .collect();
 
     let mut results = Vec::new();
     let mut growth_of_one = 1.0;
 
-    for (date, returns) in returns_by_date {
-        if returns.len() != symbol_weights.len() {
-            continue;
+    for pair in aligned_prices.windows(2) {
+        let (previous_date, previous_prices) = &pair[0];
+        let (current_date, current_prices) = &pair[1];
+
+        let mut portfolio_return = 0.0;
+
+        for (symbol, weight) in &symbol_weights {
+            let simple_return = compute_simple_return(
+                current_prices[symbol],
+                previous_prices[symbol],
+            ).map_err(|e| match e {
+                PriceError::InvalidCurrentPrice => format!(
+                    "pgquant_portfolio_returns: price for {} on {} must be strictly positive and finite",
+                    symbol, current_date
+                ),
+                PriceError::InvalidPreviousPrice => format!(
+                    "pgquant_portfolio_returns: previous price for {} on {} must be strictly positive and finite",
+                    symbol, previous_date
+                ),
+            })?;
+
+            portfolio_return += weight * simple_return;
         }
 
-        let portfolio_return: f64 = symbol_weights
-            .iter()
-            .map(|(symbol, weight)| weight * returns[symbol])
-            .sum();
-
         growth_of_one *= 1.0 + portfolio_return;
-
-        results.push((date, portfolio_return, growth_of_one));
+        results.push((*current_date, portfolio_return, growth_of_one));
     }
 
     Ok(results)
@@ -528,15 +534,18 @@ mod unit_tests {
             ("A".to_string(), 2, 110.0),
             ("A".to_string(), 3, 121.0),
             ("B".to_string(), 1, 200.0),
-            ("B".to_string(), 3, 220.0),
+            ("B".to_string(), 3, 230.0),
         ];
 
         let rows = compute_portfolio_returns(prices, &[0.5, 0.5]).unwrap();
 
-        // Date 2 is excluded because B has no return.
+        // Common dates: 1 and 3.
+        // A returns 21%, B returns 15%.
+        // Equal-weighted portfolio return is 18%.
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].0, 3);
-        assert!((rows[0].1 - 0.10).abs() < 1e-12);
+        assert!((rows[0].1 - 0.18).abs() < 1e-12);
+        assert!((rows[0].2 - 1.18).abs() < 1e-12);
     }
 
     #[test]

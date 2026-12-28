@@ -84,8 +84,8 @@ The single-pair log return, `ln(p_t / p_t_minus_1)`.
 Computes weighted portfolio returns and an equity curve starting from 1.0.
 
 - Weights correspond to distinct symbols in alphabetical order.
-- Simple returns are computed separately for each symbol.
-- Only dates with returns for every symbol are included.
+- Prices are first aligned to dates shared by every symbol.
+- Simple returns are computed between consecutive aligned dates.
 - Portfolio returns are the weighted sum of simple returns.
 - Growth compounds as `growth_of_one * (1 + portfolio_return)`.
 - Negative weights and leverage are supported.
@@ -110,6 +110,7 @@ Computes weighted portfolio returns and an equity curve starting from 1.0.
             ('BETA', DATE '2026-01-02', 190.0),
             ('BETA', DATE '2026-01-03', 209.0)
           ) AS prices(symbol, date, price)$$,
+        -- Alphabetical weight order: ALFA = 0.6, BETA = 0.4.
         ARRAY[0.6, 0.4]::double precision[]
     ) ORDER BY date;
 
