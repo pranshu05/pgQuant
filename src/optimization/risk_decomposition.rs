@@ -1,6 +1,4 @@
 use pgrx::prelude::*;
-use super::validation::is_symmetric;
-
 /// Decomposes portfolio risk into per-asset contributions.
 ///
 /// For a portfolio with weights `w` and covariance matrix `Σ`:
@@ -68,8 +66,8 @@ pub fn pgquant_risk_decomposition(
         pgrx::error!("Covariance matrix must contain only finite values.");
     }
 
-    // Reject asymmetric covariance matrices
-    if !is_symmetric(&cov_matrix, n) {
+// Reject asymmetric covariance matrices
+    if !validation::is_symmetric(&cov_matrix, n) {
         pgrx::error!("Covariance matrix must be symmetric.");
     }
 
