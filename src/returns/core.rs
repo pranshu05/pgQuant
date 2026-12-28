@@ -1,5 +1,6 @@
 use crate::spi_helpers::fetch_timeseries;
 use pgrx::prelude::*;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, PartialEq)]
 pub enum PriceError {
@@ -281,6 +282,140 @@ pub fn pgquant_simple_returns(
 
     pgrx::iter::TableIterator::new(results)
 }
+/// Validates the portfolio weight vector.
+fn validate_portfolio_weights(weights: &[f64]) -> Result<(), &'static str> {
+    if weights.is_empty() {
+        return Err("Weights array cannot be empty");
+    }
+
+    if weights.iter().any(|w| !w.is_finite()) {
+        return Err("Weights array cannot contain NaN or infinite values");
+    }
+
+    if weights.iter().all(|&w| w == 0.0) {
+        return Err("Weights array cannot be all zero");
+    }
+
+    Ok(())
+}
+/// Computes weighted simple returns and cumulative portfolio growth.
+///
+/// Weights correspond to symbols in alphabetical order.
+/// Prices are aligned on common dates before computing returns.
+fn compute_portfolio_returns<D: Ord + Copy + std::fmt::Display>(
+    mut prices: Vec<(String, D, f64)>,
+    weights: &[f64],
+) -> Result<Vec<(D, f64, f64)>, String> {
+    validate_portfolio_weights(weights).map_err(str::to_string)?;
+
+    let symbols: BTreeSet<&str> = prices.iter().map(|row| row.0.as_str()).collect();
+
+    if weights.len() != symbols.len() {
+        return Err(format!(
+            "Weights length ({}) must match the number of symbols ({})",
+            weights.len(),
+            symbols.len()
+        ));
+    }
+
+    let symbol_weights: BTreeMap<String, f64> = symbols
+        .into_iter()
+        .zip(weights.iter().copied())
+        .map(|(symbol, weight)| (symbol.to_string(), weight))
+        .collect();
+
+    prices.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+
+    let mut prices_by_date: BTreeMap<D, BTreeMap<String, f64>> = BTreeMap::new();
+
+    for (symbol, date, price) in prices {
+        if !price.is_finite() || price <= 0.0 {
+            return Err(format!(
+                "pgquant_portfolio_returns: price for {} on {} must be strictly positive and finite",
+                symbol, date
+            ));
+        }
+
+        if prices_by_date
+            .entry(date)
+            .or_default()
+            .insert(symbol, price)
+            .is_some()
+        {
+            return Err("Duplicate symbol/date pair in portfolio prices".to_string());
+        }
+    }
+
+    let aligned_prices: Vec<_> = prices_by_date
+        .into_iter()
+        .filter(|(_, prices)| prices.len() == symbol_weights.len())
+        .collect();
+
+    let mut results = Vec::new();
+    let mut growth_of_one = 1.0;
+
+    for pair in aligned_prices.windows(2) {
+        let (previous_date, previous_prices) = &pair[0];
+        let (current_date, current_prices) = &pair[1];
+
+        let mut portfolio_return = 0.0;
+
+        for (symbol, weight) in &symbol_weights {
+            let simple_return = compute_simple_return(
+                current_prices[symbol],
+                previous_prices[symbol],
+            ).map_err(|e| match e {
+                PriceError::InvalidCurrentPrice => format!(
+                    "pgquant_portfolio_returns: price for {} on {} must be strictly positive and finite",
+                    symbol, current_date
+                ),
+                PriceError::InvalidPreviousPrice => format!(
+                    "pgquant_portfolio_returns: previous price for {} on {} must be strictly positive and finite",
+                    symbol, previous_date
+                ),
+            })?;
+
+            portfolio_return += weight * simple_return;
+        }
+
+        growth_of_one *= 1.0 + portfolio_return;
+        results.push((*current_date, portfolio_return, growth_of_one));
+    }
+
+    Ok(results)
+}
+
+/// Computes a portfolio return series and equity curve.
+///
+/// Weights follow alphabetical symbol order and do not
+/// need to sum to one.
+#[pg_extern]
+pub fn pgquant_portfolio_returns(
+    query: &str,
+    weights: Vec<f64>,
+) -> Result<
+    pgrx::iter::TableIterator<
+        'static,
+        (
+            name!(date, pgrx::datum::Date),
+            name!(portfolio_return, f64),
+            name!(growth_of_one, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    validate_portfolio_weights(&weights).unwrap_or_else(|e| pgrx::error!("{}", e));
+
+    let mut prices = fetch_timeseries(query)?;
+
+    prices.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    validate_unique_price_dates(&prices, "pgquant_portfolio_returns");
+
+    let rows =
+        compute_portfolio_returns(prices, &weights).unwrap_or_else(|e| pgrx::error!("{}", e));
+
+    Ok(pgrx::iter::TableIterator::new(rows))
+}
 
 /// Annualizes a daily simple return given a number of trading days in a year (e.g., 252).
 #[pg_extern]
@@ -313,6 +448,122 @@ pub fn pgquant_cumulative_log_return(returns: Vec<f64>) -> f64 {
 
 #[cfg(test)]
 mod unit_tests {
+
+    #[test]
+    fn test_portfolio_returns_hand_computed() {
+        // A: 100 -> 110 -> 99 (+10%, -10%)
+        // B: 200 -> 190 -> 209 (-5%, +10%)
+        // Weights: A=0.6, B=0.4
+        // Date 2: 0.6*0.10 + 0.4*(-0.05) = 0.04
+        // Date 3: 0.6*(-0.10) + 0.4*0.10 = -0.02
+        // Growth: 1.04 * 0.98 = 1.0192
+        let prices = vec![
+            ("B".to_string(), 1, 200.0),
+            ("A".to_string(), 3, 99.0),
+            ("A".to_string(), 1, 100.0),
+            ("B".to_string(), 3, 209.0),
+            ("A".to_string(), 2, 110.0),
+            ("B".to_string(), 2, 190.0),
+        ];
+
+        let rows = compute_portfolio_returns(prices, &[0.6, 0.4]).unwrap();
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].0, 2);
+        assert!((rows[0].1 - 0.04).abs() < 1e-12);
+        assert!((rows[0].2 - 1.04).abs() < 1e-12);
+
+        assert_eq!(rows[1].0, 3);
+        assert!((rows[1].1 + 0.02).abs() < 1e-12);
+        assert!((rows[1].2 - 1.0192).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_portfolio_invalid_weights() {
+        let prices = vec![("A".to_string(), 1, 100.0), ("A".to_string(), 2, 110.0)];
+
+        for weights in [
+            vec![],
+            vec![0.0],
+            vec![f64::NAN],
+            vec![f64::INFINITY],
+            vec![f64::NEG_INFINITY],
+            vec![0.5, 0.5],
+        ] {
+            assert!(compute_portfolio_returns(prices.clone(), &weights).is_err());
+        }
+    }
+
+    #[test]
+    fn test_portfolio_single_symbol() {
+        let prices = vec![
+            ("A".to_string(), 1, 100.0),
+            ("A".to_string(), 2, 110.0),
+            ("A".to_string(), 3, 99.0),
+        ];
+
+        let rows = compute_portfolio_returns(prices, &[1.0]).unwrap();
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].1, compute_simple_return(110.0, 100.0).unwrap());
+        assert_eq!(rows[1].1, compute_simple_return(99.0, 110.0).unwrap());
+    }
+
+    #[test]
+    fn test_portfolio_leverage_and_short_weights() {
+        let prices = vec![
+            ("A".to_string(), 1, 100.0),
+            ("A".to_string(), 2, 110.0),
+            ("B".to_string(), 1, 100.0),
+            ("B".to_string(), 2, 105.0),
+        ];
+
+        // Leverage and short exposure:
+        // 2.0 * 0.10 - 0.5 * 0.05 = 0.175
+        let rows = compute_portfolio_returns(prices, &[2.0, -0.5]).unwrap();
+
+        assert_eq!(rows.len(), 1);
+        assert!((rows[0].1 - 0.175).abs() < 1e-12);
+        assert!((rows[0].2 - 1.175).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_portfolio_missing_dates() {
+        let prices = vec![
+            ("A".to_string(), 1, 100.0),
+            ("A".to_string(), 2, 110.0),
+            ("A".to_string(), 3, 121.0),
+            ("B".to_string(), 1, 200.0),
+            ("B".to_string(), 3, 230.0),
+        ];
+
+        let rows = compute_portfolio_returns(prices, &[0.5, 0.5]).unwrap();
+
+        // Common dates: 1 and 3.
+        // A returns 21%, B returns 15%.
+        // Equal-weighted portfolio return is 18%.
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, 3);
+        assert!((rows[0].1 - 0.18).abs() < 1e-12);
+        assert!((rows[0].2 - 1.18).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_portfolio_duplicate_dates() {
+        let prices = vec![
+            ("A".to_string(), 1, 100.0),
+            ("A".to_string(), 1, 105.0),
+            ("A".to_string(), 2, 110.0),
+        ];
+
+        assert!(compute_portfolio_returns(prices, &[1.0]).is_err());
+    }
+
+    #[test]
+    fn test_portfolio_empty_prices() {
+        assert!(compute_portfolio_returns::<i32>(vec![], &[1.0]).is_err());
+    }
+
     use super::*;
 
     #[test]
@@ -460,6 +711,128 @@ mod unit_tests {
 #[cfg(feature = "pg_test")]
 #[pg_schema]
 mod tests {
+
+    #[pg_test]
+    fn test_pgquant_portfolio_returns_sql() {
+        Spi::run(
+            "CREATE TEMP TABLE portfolio_prices (
+                symbol text,
+                date date,
+                price double precision
+            );",
+        )
+        .unwrap();
+
+        Spi::run(
+            "INSERT INTO portfolio_prices VALUES
+                ('B', '2026-01-01', 200.0),
+                ('A', '2026-01-01', 100.0),
+                ('A', '2026-01-02', 110.0),
+                ('B', '2026-01-02', 190.0),
+                ('A', '2026-01-03', 99.0),
+                ('B', '2026-01-03', 209.0);",
+        )
+        .unwrap();
+
+        // A = 0.6, B = 0.4.
+        // First return = 0.04, growth = 1.04.
+        // Second return = -0.02, growth = 1.0192.
+        let rows: Vec<_> = pgquant_portfolio_returns(
+            "SELECT symbol, date, price FROM portfolio_prices
+             ORDER BY date DESC, symbol DESC",
+            vec![0.6, 0.4],
+        )
+        .unwrap()
+        .collect();
+
+        assert_eq!(rows.len(), 2);
+        assert!((rows[0].1 - 0.04).abs() < 1e-12);
+        assert!((rows[0].2 - 1.04).abs() < 1e-12);
+        assert!((rows[1].1 + 0.02).abs() < 1e-12);
+        assert!((rows[1].2 - 1.0192).abs() < 1e-12);
+
+        // Verify that the generated SQL function is callable.
+        let count = Spi::get_one::<i64>(
+            "SELECT count(*) FROM pgquant_portfolio_returns(
+                'SELECT symbol, date, price FROM portfolio_prices',
+                ARRAY[0.6, 0.4]::double precision[]
+            )",
+        )
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(count, 2);
+
+        // Both SQL function names must return identical results.
+        let aliases_match = Spi::get_one::<bool>(
+            "WITH original AS (
+                SELECT * FROM pgquant_portfolio_returns(
+                    'SELECT symbol, date, price FROM portfolio_prices',
+                    ARRAY[0.6, 0.4]::double precision[]
+                )
+            ), alias AS (
+                SELECT * FROM pgq_portfolio_returns(
+                    'SELECT symbol, date, price FROM portfolio_prices',
+                    ARRAY[0.6, 0.4]::double precision[]
+                )
+            )
+            SELECT NOT EXISTS (
+                (SELECT * FROM original EXCEPT ALL SELECT * FROM alias)
+                UNION ALL
+                (SELECT * FROM alias EXCEPT ALL SELECT * FROM original)
+            )",
+        )
+        .unwrap()
+        .unwrap();
+
+        assert!(aliases_match);
+
+        // A single symbol with weight 1 must reproduce
+        // the existing simple return series exactly.
+        let query = "SELECT symbol, date, price FROM portfolio_prices
+             WHERE symbol = 'A'";
+
+        let portfolio: Vec<_> = pgquant_portfolio_returns(query, vec![1.0])
+            .unwrap()
+            .collect();
+
+        let simple: Vec<_> = pgquant_simple_returns(query).collect();
+
+        assert_eq!(portfolio.len(), simple.len());
+
+        for (p, s) in portfolio.iter().zip(simple.iter()) {
+            assert_eq!(p.0, s.1);
+            assert_eq!(p.1, s.2);
+        }
+    }
+
+    #[pg_test(error = "Weights array cannot be empty")]
+    fn test_pgquant_portfolio_empty_weights() {
+        let _ = pgquant_portfolio_returns("SELECT 'A'::text, CURRENT_DATE, 100.0::float8", vec![]);
+    }
+
+    #[pg_test(error = "Weights array cannot be all zero")]
+    fn test_pgquant_portfolio_zero_weights() {
+        let _ =
+            pgquant_portfolio_returns("SELECT 'A'::text, CURRENT_DATE, 100.0::float8", vec![0.0]);
+    }
+
+    #[pg_test(error = "Weights array cannot contain NaN or infinite values")]
+    fn test_pgquant_portfolio_nonfinite_weights() {
+        let _ = pgquant_portfolio_returns(
+            "SELECT 'A'::text, CURRENT_DATE, 100.0::float8",
+            vec![f64::NAN],
+        );
+    }
+
+    #[pg_test(error = "Weights length (2) must match the number of symbols (1)")]
+    fn test_pgquant_portfolio_wrong_weight_count() {
+        let _ = pgquant_portfolio_returns(
+            "SELECT 'A'::text, CURRENT_DATE, 100.0::float8",
+            vec![0.5, 0.5],
+        );
+    }
+
     use super::*;
 
     fn duplicate_price_query(order: &str) -> String {

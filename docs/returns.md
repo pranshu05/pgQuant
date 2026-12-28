@@ -77,6 +77,54 @@ The single-pair log return, `ln(p_t / p_t_minus_1)`.
   SELECT pgquant_log_return(105.0, 100.0);  -- 0.048790...
   ```
 
+## Portfolio returns and equity curve
+
+### `pgquant_portfolio_returns(query TEXT, weights DOUBLE PRECISION[])`
+
+Computes weighted portfolio returns and an equity curve starting from 1.0.
+
+- Weights correspond to distinct symbols in alphabetical order.
+- Prices are first aligned to dates shared by every symbol.
+- Simple returns are computed between consecutive aligned dates.
+- Portfolio returns are the weighted sum of simple returns.
+- Growth compounds as `growth_of_one * (1 + portfolio_return)`.
+- Negative weights and leverage are supported.
+- Weights are not normalized and need not sum to one.
+- Empty, all-zero, non-finite or incorrectly sized weights raise errors.
+- Duplicate symbol/date observations raise errors.
+- A single symbol with weight 1.0 reproduces its simple returns.
+
+**Arguments:** A price query and an array of weights.
+
+**Returns:** `TABLE(date DATE, portfolio_return DOUBLE PRECISION, growth_of_one DOUBLE PRECISION)`.
+
+**Example:**
+
+    SELECT * FROM pgquant_portfolio_returns(
+        $$SELECT symbol, date, price
+          FROM (VALUES
+            ('ALFA'::text, DATE '2026-01-01', 100.0::float8),
+            ('ALFA', DATE '2026-01-02', 110.0),
+            ('ALFA', DATE '2026-01-03', 99.0),
+            ('BETA', DATE '2026-01-01', 200.0),
+            ('BETA', DATE '2026-01-02', 190.0),
+            ('BETA', DATE '2026-01-03', 209.0)
+          ) AS prices(symbol, date, price)$$,
+        -- Alphabetical weight order: ALFA = 0.6, BETA = 0.4.
+        ARRAY[0.6, 0.4]::double precision[]
+    ) ORDER BY date;
+
+For ALFA prices of 100, 110, 99 and BETA prices of 200, 190, 209:
+
+| date | portfolio_return | growth_of_one |
+| --- | ---: | ---: |
+| 2026-01-02 | 0.0400 | 1.0400 |
+| 2026-01-03 | -0.0200 | 1.0192 |
+
+The first return is `0.6 * 0.10 + 0.4 * (-0.05) = 0.04`.
+The second return is `0.6 * (-0.10) + 0.4 * 0.10 = -0.02`.
+The final growth is `1.04 * 0.98 = 1.0192`.
+
 ## Compounding a series
 
 Once returns are in an array, these two functions collapse the series into one number: the total return over the whole period.

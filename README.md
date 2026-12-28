@@ -17,6 +17,7 @@ pgQuant is a PostgreSQL extension written in Rust with `pgrx` that brings quanti
 
 **Returns** ([docs/returns.md](docs/returns.md))
 - `pgquant_simple_returns` and `pgquant_log_returns` over a price query, plus the single-pair `pgquant_simple_return` / `pgquant_log_return`.
+- Weighted portfolio return series and compounded equity curves from a price query (`pgquant_portfolio_returns`).
 - `pgquant_cumulative_simple_return`, `pgquant_cumulative_log_return`, `pgquant_annualize_simple`, `pgquant_annualize_log`.
 
 **Risk** ([docs/risk.md](docs/risk.md))
