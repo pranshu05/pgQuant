@@ -158,15 +158,11 @@ pub fn compute_shrinkage_cov_oas_from_matrix(
 }
 
 pub fn compute_shrinkage_cov_oas_internal(query: &str) -> CovInternalResult {
-    let (symbols, _, returns) = match fetch_and_align_returns_with_validation(
-        query,
-        3,
-        "pgquant_shrinkage_cov_oas",
-        Some("pgquant_shrinkage_cov_oas"),
-    )? {
-        Some(result) => result,
-        None => return Ok(None),
-    };
+    let (symbols, _, returns) =
+        match fetch_and_align_returns_with_validation(query, 3, "pgquant_shrinkage_cov_oas")? {
+            Some(result) => result,
+            None => return Ok(None),
+        };
 
     let covariance =
         compute_shrinkage_cov_oas_from_matrix(returns).unwrap_or_else(|e| pgrx::error!("{}", e));

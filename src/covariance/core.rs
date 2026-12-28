@@ -9,13 +9,10 @@ pub(crate) fn fetch_and_align_returns(
     min_dates: usize,
     function_name: &str,
 ) -> CovInternalResult {
-    Ok(fetch_and_align_returns_with_validation(
-        query,
-        min_dates,
-        function_name,
-        Some(function_name),
-    )?
-    .map(|(symbols, _, matrix)| (symbols, matrix)))
+    Ok(
+        fetch_and_align_returns_with_validation(query, min_dates, function_name)?
+            .map(|(symbols, _, matrix)| (symbols, matrix)),
+    )
 }
 
 pub(crate) type DatedCovInternalResult =
@@ -26,14 +23,13 @@ pub(crate) fn fetch_and_align_returns_with_dates(
     min_dates: usize,
     function_name: &str,
 ) -> DatedCovInternalResult {
-    fetch_and_align_returns_with_validation(query, min_dates, function_name, Some(function_name))
+    fetch_and_align_returns_with_validation(query, min_dates, function_name)
 }
 
 pub(crate) fn fetch_and_align_returns_with_validation(
     query: &str,
     min_dates: usize,
     function_name: &str,
-    strict_function: Option<&str>,
 ) -> DatedCovInternalResult {
     let data = crate::spi_helpers::fetch_timeseries(query)?;
 
@@ -51,8 +47,8 @@ pub(crate) fn fetch_and_align_returns_with_validation(
     for (sym, date, val) in data {
         pgrx::check_for_interrupts!();
 
-        if let Some(function) = strict_function.filter(|_| !val.is_finite()) {
-            pgrx::error!("{}: Returns must contain only finite values", function);
+        if !val.is_finite() {
+            pgrx::error!("{}: Returns must contain only finite values", function_name);
         }
 
         symbols_set.insert(sym.clone());
@@ -100,8 +96,8 @@ pub(crate) fn fetch_and_align_returns_with_validation(
     Ok(Some((symbols, aligned_dates, returns_matrix)))
 }
 
-pub fn compute_sample_cov_internal(query: &str) -> CovInternalResult {
-    let (symbols, returns_matrix) = match fetch_and_align_returns(query, 2, "pgquant_sample_cov")? {
+pub fn compute_sample_cov_internal(query: &str, function_name: &str) -> CovInternalResult {
+    let (symbols, returns_matrix) = match fetch_and_align_returns(query, 2, function_name)? {
         Some(res) => res,
         None => return Ok(None),
     };
@@ -220,12 +216,11 @@ pub fn compute_shrinkage_cov_lw_from_matrix(
     Ok(shrunk_cov)
 }
 
-pub fn compute_shrinkage_cov_lw_internal(query: &str) -> CovInternalResult {
-    let (symbols, returns_matrix) =
-        match fetch_and_align_returns(query, 3, "pgquant_shrinkage_cov_lw")? {
-            Some(res) => res,
-            None => return Ok(None),
-        };
+pub fn compute_shrinkage_cov_lw_internal(query: &str, function_name: &str) -> CovInternalResult {
+    let (symbols, returns_matrix) = match fetch_and_align_returns(query, 3, function_name)? {
+        Some(res) => res,
+        None => return Ok(None),
+    };
 
     let shrunk_cov = compute_shrinkage_cov_lw_from_matrix(returns_matrix)
         .unwrap_or_else(|e| pgrx::error!("{}", e));
@@ -281,7 +276,7 @@ pub fn pgquant_sample_cov(
     >,
     pgrx::spi::Error,
 > {
-    match compute_sample_cov_internal(query)? {
+    match compute_sample_cov_internal(query, "pgquant_sample_cov")? {
         Some((symbols, cov_matrix)) => {
             Ok(TableIterator::new(flatten_cov_matrix(symbols, cov_matrix)))
         }
@@ -299,7 +294,7 @@ pub fn pgquant_sample_cov_matrix(
     TableIterator<'static, (name!(symbols, Vec<String>), name!(cov_matrix, Vec<f64>))>,
     pgrx::spi::Error,
 > {
-    match compute_sample_cov_internal(query)? {
+    match compute_sample_cov_internal(query, "pgquant_sample_cov_matrix")? {
         Some((symbols, cov_matrix)) => {
             let (syms, flat_cov) = flatten_cov_matrix_1d(symbols, cov_matrix);
             Ok(TableIterator::new(std::iter::once((syms, flat_cov))))
@@ -325,7 +320,7 @@ pub fn pgquant_shrinkage_cov_lw(
     >,
     pgrx::spi::Error,
 > {
-    match compute_shrinkage_cov_lw_internal(query)? {
+    match compute_shrinkage_cov_lw_internal(query, "pgquant_shrinkage_cov_lw")? {
         Some((symbols, cov_matrix)) => {
             Ok(TableIterator::new(flatten_cov_matrix(symbols, cov_matrix)))
         }
@@ -343,7 +338,7 @@ pub fn pgquant_shrinkage_cov_lw_matrix(
     TableIterator<'static, (name!(symbols, Vec<String>), name!(cov_matrix, Vec<f64>))>,
     pgrx::spi::Error,
 > {
-    match compute_shrinkage_cov_lw_internal(query)? {
+    match compute_shrinkage_cov_lw_internal(query, "pgquant_shrinkage_cov_lw_matrix")? {
         Some((symbols, cov_matrix)) => {
             let (syms, flat_cov) = flatten_cov_matrix_1d(symbols, cov_matrix);
             Ok(TableIterator::new(std::iter::once((syms, flat_cov))))
@@ -400,7 +395,7 @@ mod tests {
         let _ = super::pgquant_sample_cov(query).unwrap();
     }
 
-    #[pg_test(error = "pgquant_shrinkage_cov_lw: Returns must contain only finite values")]
+    #[pg_test(error = "pgquant_shrinkage_cov_lw_matrix: Returns must contain only finite values")]
     fn test_pgquant_shrinkage_cov_lw_matrix_rejects_negative_infinity() {
         let query = "
             SELECT s::text, DATE '2026-01-01' + i,
@@ -415,7 +410,7 @@ mod tests {
         let _ = super::pgquant_shrinkage_cov_lw_matrix(query).unwrap();
     }
 
-    #[pg_test(error = "pgquant_sample_cov: Returns must contain only finite values")]
+    #[pg_test(error = "pgquant_sample_cov_matrix: Returns must contain only finite values")]
     fn test_pgquant_sample_cov_matrix_rejects_infinity() {
         let query = "
             SELECT s::text, DATE '2026-01-01' + i,
@@ -479,7 +474,7 @@ mod tests {
         let _ = super::pgquant_sample_cov(query).unwrap();
     }
 
-    #[pg_test(error = "pgquant_sample_cov: duplicate symbol/date pair for A on 2026-01-01")]
+    #[pg_test(error = "pgquant_sample_cov_matrix: duplicate symbol/date pair for A on 2026-01-01")]
     fn test_pgquant_sample_cov_matrix_rejects_duplicate_symbol_date() {
         let query = "SELECT s::text, DATE '2026-01-01' + i, r::float8
             FROM (VALUES
@@ -513,7 +508,9 @@ mod tests {
         let _ = super::pgquant_shrinkage_cov_lw(query).unwrap();
     }
 
-    #[pg_test(error = "pgquant_shrinkage_cov_lw: duplicate symbol/date pair for A on 2026-01-01")]
+    #[pg_test(
+        error = "pgquant_shrinkage_cov_lw_matrix: duplicate symbol/date pair for A on 2026-01-01"
+    )]
     fn test_lw_matrix_rejects_duplicate_symbol_date() {
         let query = "SELECT s::text, DATE '2026-01-01' + i, r::float8
             FROM (VALUES
