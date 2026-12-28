@@ -746,6 +746,15 @@ pub fn pgq_risk_parity_optimize(cov_matrix: Vec<f64>) -> Result<Vec<f64>, pgrx::
     crate::optimization::risk_parity::pgquant_risk_parity_optimize(cov_matrix)
 }
 
+/// `pgq_` alias for [`crate::optimization::risk_budget_sql::pgquant_risk_budget_optimize`].
+#[pg_extern(strict)]
+pub fn pgq_risk_budget_optimize(
+    cov_matrix: pgrx::Array<'_, f64>,
+    risk_budgets: pgrx::Array<'_, f64>,
+) -> Vec<f64> {
+    crate::optimization::risk_budget_sql::pgquant_risk_budget_optimize(cov_matrix, risk_budgets)
+}
+
 /// `pgq_` alias for [`crate::optimization::hrp::pgquant_hrp_optimize`].
 #[pg_extern]
 pub fn pgq_hrp_optimize(cov_matrix: Vec<f64>) -> Result<Vec<f64>, pgrx::spi::Error> {
