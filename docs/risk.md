@@ -73,6 +73,8 @@ Supply returns in chronological order, oldest first.
 - VaR: negative residual quantile multiplied by the next volatility forecast.
 - ES: negative mean of the selected residual tail multiplied by the next volatility forecast.
 
+The residuals are not demeaned: `s_t` comes from raw squared returns, the same recursion `pgquant_ewma_vol` runs, so a persistent drift stays inside `z` rather than being removed. That is the RiskMetrics choice and it matches the volatility module.
+
 The quantile and fixed-count ES tail conventions match historical simulation.
 For a nonzero initial return, as lambda approaches 1, FHS approaches historical VaR and ES computed on the returns after the first observation.
 

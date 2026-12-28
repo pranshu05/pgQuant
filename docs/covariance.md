@@ -372,7 +372,7 @@ https://doi.org/10.1093/imanum/22.3.329
 
 ## Errors
 
-Query-based covariance estimators on this page need at least two symbols and raises an error if the query returns fewer.
+Query-based covariance estimators on this page need at least two symbols and raise an error if the query returns fewer.
 
 The number of overlapping dates matters too, and the minimum differs: the sample and EWMA estimators need two, while the shrinkage estimators require at least three. Too few dates raises an error naming the minimum rather than returning a matrix built from nothing.
 
