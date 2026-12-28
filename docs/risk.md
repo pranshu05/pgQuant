@@ -22,11 +22,12 @@ Two conventions apply throughout the page, and getting them wrong is the most co
 
 VaR is a quantile of the loss distribution: the loss that is exceeded only `1 - confidence` of the time. ES, also called Conditional VaR, is the average loss *given* that the VaR threshold was breached. ES is always at least as large as VaR, and it is the better number when the tail is fat, because it looks at the whole tail rather than a single point.
 
-Four methods are available, and the choice is really a choice about what you believe about the distribution:
+Five methods are available, and the choice is really a choice about what you believe about the distribution:
 
 | Method | What it assumes | Use it when |
 | --- | --- | --- |
 | Historical | Nothing. It reads the empirical quantile | You have enough history and want no distributional assumption |
+| Filtered historical simulation | EWMA volatility and empirical standardized residuals | Recent volatility differs from historical volatility |
 | Gaussian | Normal returns, described by mean and standard deviation | A quick baseline, or when comparing against a vendor's number |
 | Student-t | Fat tails, with degrees of freedom you choose | Daily equity returns, where the normal tail is too thin |
 | Cornish-Fisher | Normal, corrected for the sample's skewness and excess kurtosis | You want the historical asymmetry without giving up a parametric form |
@@ -58,6 +59,48 @@ The historical method uses a **nearest-rank** quantile: with `alpha = 1 - confid
   ```sql
   SELECT pgquant_es_historical(ARRAY[0.01, -0.02, 0.03, -0.05, 0.0]::double precision[], 0.95);
   ```
+
+### Filtered historical simulation (FHS)
+
+FHS adjusts historical returns for changing volatility using EWMA.
+The implementation is deterministic and does not use bootstrap sampling.
+
+Supply returns in chronological order, oldest first.
+
+- Initial variance: `s_1^2 = r_1^2`.
+- Standardized residual: `z_t = r_t / s_t`.
+- EWMA update: `s_(t+1)^2 = lambda * s_t^2 + (1 - lambda) * r_t^2`.
+- VaR: negative residual quantile multiplied by the next volatility forecast.
+- ES: negative mean of the selected residual tail multiplied by the next volatility forecast.
+
+The quantile and fixed-count ES tail conventions match historical simulation.
+For a nonzero initial return, as lambda approaches 1, FHS approaches historical VaR and ES computed on the returns after the first observation.
+
+Both functions require at least two finite, non-constant returns.
+Confidence and lambda must be strictly between 0 and 1.
+The first standardized residual is excluded because it is an artifact
+of EWMA initialization. Later observations with zero forecast volatility
+are also excluded from the residual sample, but still update the EWMA variance.
+
+Leading zero returns are supported. An error is raised if no usable
+standardized residuals remain or if the calculation produces nonfinite
+values. The final forecast variance must be strictly positive.
+
+### `pgquant_var_fhs(returns DOUBLE PRECISION[], confidence DOUBLE PRECISION DEFAULT 0.95, lambda DOUBLE PRECISION DEFAULT 0.94)`
+
+- **Returns:** `DOUBLE PRECISION`, the filtered historical loss quantile.
+- **Example:**
+
+    SELECT pgquant_var_fhs(ARRAY[0.01,-0.02,0.03,-0.05,0.02], 0.95, 0.94);
+
+### `pgquant_es_fhs(returns DOUBLE PRECISION[], confidence DOUBLE PRECISION DEFAULT 0.95, lambda DOUBLE PRECISION DEFAULT 0.94)`
+
+- **Returns:** `DOUBLE PRECISION`, the filtered historical expected shortfall.
+- **Example:**
+
+    SELECT pgquant_es_fhs(ARRAY[0.01,-0.02,0.03,-0.05,0.02]);
+
+The equivalent aliases are `pgq_var_fhs` and `pgq_es_fhs`.
 
 ### `pgquant_var_gaussian(mean DOUBLE PRECISION, stddev DOUBLE PRECISION, confidence DOUBLE PRECISION)`
 - **Arguments:** the series `mean` and `stddev`, and `confidence`. The standard deviation must be strictly positive.
