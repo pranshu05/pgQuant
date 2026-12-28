@@ -166,7 +166,7 @@ Each row is computed from a window of aligned dates using mergeable centred mome
   FROM pgquant_rolling_cov_matrix($$SELECT symbol, date, simple_return FROM rets$$, 5)
   ORDER BY date;
   ```
-  The `date` column is the last date in the window. All covariance estimators reject duplicate `(symbol, date)` pairs before alignment. Like OAS, rolling covariance also rejects non-finite returns before alignment.
+  The `date` column is the last date in the window. All covariance estimators reject duplicate `(symbol, date)` pairs before alignment. All covariance estimators also reject non-finite returns before alignment.
 
 ## EWMA covariance
 
@@ -294,6 +294,8 @@ The function diagnoses matrices without changing existing portfolio
 risk or optimization behavior.
 
 ## Errors
+
+All covariance estimators reject non-finite input returns (`NaN`, positive infinity, and negative infinity) before date alignment, including observations on dates that would otherwise be excluded. The error identifies the corresponding covariance estimator.
 
 Every function on this page needs at least two symbols and raises an error if the query returns fewer.
 

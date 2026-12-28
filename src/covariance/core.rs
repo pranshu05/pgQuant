@@ -4,9 +4,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) type CovInternalResult = Result<Option<(Vec<String>, DMatrix<f64>)>, pgrx::spi::Error>;
 
-pub(crate) fn fetch_and_align_returns(query: &str, min_dates: usize) -> CovInternalResult {
-    Ok(fetch_and_align_returns_with_dates(query, min_dates, false)?
-        .map(|(symbols, _, matrix)| (symbols, matrix)))
+pub(crate) fn fetch_and_align_returns(
+    query: &str,
+    min_dates: usize,
+    function_name: &str,
+) -> CovInternalResult {
+    Ok(fetch_and_align_returns_with_validation(
+        query,
+        min_dates,
+        function_name,
+        Some(function_name),
+    )?
+    .map(|(symbols, _, matrix)| (symbols, matrix)))
 }
 
 pub(crate) type DatedCovInternalResult =
@@ -15,18 +24,9 @@ pub(crate) type DatedCovInternalResult =
 pub(crate) fn fetch_and_align_returns_with_dates(
     query: &str,
     min_dates: usize,
-    reject_invalid: bool,
+    function_name: &str,
 ) -> DatedCovInternalResult {
-    fetch_and_align_returns_with_validation(
-        query,
-        min_dates,
-        if reject_invalid {
-            "pgquant_rolling_cov_matrix"
-        } else {
-            "pgquant_covariance"
-        },
-        reject_invalid.then_some("pgquant_rolling_cov_matrix"),
-    )
+    fetch_and_align_returns_with_validation(query, min_dates, function_name, Some(function_name))
 }
 
 pub(crate) fn fetch_and_align_returns_with_validation(
@@ -101,7 +101,7 @@ pub(crate) fn fetch_and_align_returns_with_validation(
 }
 
 pub fn compute_sample_cov_internal(query: &str) -> CovInternalResult {
-    let (symbols, returns_matrix) = match fetch_and_align_returns(query, 2)? {
+    let (symbols, returns_matrix) = match fetch_and_align_returns(query, 2, "pgquant_sample_cov")? {
         Some(res) => res,
         None => return Ok(None),
     };
@@ -221,10 +221,11 @@ pub fn compute_shrinkage_cov_lw_from_matrix(
 }
 
 pub fn compute_shrinkage_cov_lw_internal(query: &str) -> CovInternalResult {
-    let (symbols, returns_matrix) = match fetch_and_align_returns(query, 3)? {
-        Some(res) => res,
-        None => return Ok(None),
-    };
+    let (symbols, returns_matrix) =
+        match fetch_and_align_returns(query, 3, "pgquant_shrinkage_cov_lw")? {
+            Some(res) => res,
+            None => return Ok(None),
+        };
 
     let shrunk_cov = compute_shrinkage_cov_lw_from_matrix(returns_matrix)
         .unwrap_or_else(|e| pgrx::error!("{}", e));
@@ -355,7 +356,113 @@ pub fn pgquant_shrinkage_cov_lw_matrix(
 #[pg_schema]
 mod tests {
 
-    #[pg_test(error = "pgquant_covariance: duplicate symbol/date pair for A on 2026-01-01")]
+    #[pg_test(error = "value column cannot be null")]
+    fn test_pgquant_shrinkage_cov_lw_rejects_null() {
+        let query = "
+            SELECT s::text, DATE '2026-01-01' + i,
+                CASE WHEN s = 'A' AND i = 1
+                    THEN NULL::float8
+                    ELSE (i * factor)::float8
+                END
+            FROM (VALUES ('A', 1), ('B', 2), ('C', -1))
+                AS assets(s, factor)
+            CROSS JOIN generate_series(0, 2) AS dates(i)
+        ";
+        let _ = super::pgquant_shrinkage_cov_lw(query).unwrap();
+    }
+
+    #[pg_test(error = "value column cannot be null")]
+    fn test_pgquant_sample_cov_rejects_null() {
+        let query = "
+            SELECT s::text, DATE '2026-01-01' + i,
+                CASE WHEN s = 'A' AND i = 1
+                    THEN NULL::float8
+                    ELSE (i * factor)::float8
+                END
+            FROM (VALUES ('A', 1), ('B', 2), ('C', -1))
+                AS assets(s, factor)
+            CROSS JOIN generate_series(0, 2) AS dates(i)
+        ";
+        let _ = super::pgquant_sample_cov(query).unwrap();
+    }
+
+    #[pg_test(error = "pgquant_sample_cov: Returns must contain only finite values")]
+    fn test_pgquant_sample_cov_rejects_unaligned_nan() {
+        let query = "
+            SELECT s::text, DATE '2026-01-01' + i,
+                (i * factor)::float8
+            FROM (VALUES ('A', 1), ('B', 2), ('C', -1))
+                AS assets(s, factor)
+            CROSS JOIN generate_series(0, 2) AS dates(i)
+            UNION ALL
+            SELECT 'A', DATE '2026-02-01', 'NaN'::float8
+        ";
+        let _ = super::pgquant_sample_cov(query).unwrap();
+    }
+
+    #[pg_test(error = "pgquant_shrinkage_cov_lw: Returns must contain only finite values")]
+    fn test_pgquant_shrinkage_cov_lw_matrix_rejects_negative_infinity() {
+        let query = "
+            SELECT s::text, DATE '2026-01-01' + i,
+                CASE WHEN s = 'A' AND i = 1
+                    THEN '-Infinity'::float8
+                    ELSE (i * factor)::float8
+                END
+            FROM (VALUES ('A', 1), ('B', 2), ('C', -1))
+                AS assets(s, factor)
+            CROSS JOIN generate_series(0, 2) AS dates(i)
+        ";
+        let _ = super::pgquant_shrinkage_cov_lw_matrix(query).unwrap();
+    }
+
+    #[pg_test(error = "pgquant_sample_cov: Returns must contain only finite values")]
+    fn test_pgquant_sample_cov_matrix_rejects_infinity() {
+        let query = "
+            SELECT s::text, DATE '2026-01-01' + i,
+                CASE WHEN s = 'A' AND i = 1
+                    THEN 'Infinity'::float8
+                    ELSE (i * factor)::float8
+                END
+            FROM (VALUES ('A', 1), ('B', 2), ('C', -1))
+                AS assets(s, factor)
+            CROSS JOIN generate_series(0, 2) AS dates(i)
+        ";
+        let _ = super::pgquant_sample_cov_matrix(query).unwrap();
+    }
+
+    #[pg_test(error = "pgquant_sample_cov: Returns must contain only finite values")]
+    fn test_pgquant_sample_cov_rejects_nan() {
+        let query = "
+            SELECT s::text, DATE '2026-01-01' + i,
+                CASE WHEN s = 'A' AND i = 1
+                    THEN 'NaN'::float8
+                    ELSE (i * factor)::float8
+                END
+            FROM (VALUES ('A', 1), ('B', 2), ('C', -1))
+                AS assets(s, factor)
+            CROSS JOIN generate_series(0, 2) AS dates(i)
+        ";
+
+        let _ = super::pgquant_sample_cov(query).unwrap();
+    }
+
+    #[pg_test(error = "pgquant_shrinkage_cov_lw: Returns must contain only finite values")]
+    fn test_pgquant_shrinkage_cov_lw_rejects_nan() {
+        let query = "
+            SELECT s::text, DATE '2026-01-01' + i,
+                CASE WHEN s = 'A' AND i = 1
+                    THEN 'NaN'::float8
+                    ELSE (i * factor)::float8
+                END
+            FROM (VALUES ('A', 1), ('B', 2), ('C', -1))
+                AS assets(s, factor)
+            CROSS JOIN generate_series(0, 2) AS dates(i)
+        ";
+
+        let _ = super::pgquant_shrinkage_cov_lw(query).unwrap();
+    }
+
+    #[pg_test(error = "pgquant_sample_cov: duplicate symbol/date pair for A on 2026-01-01")]
     fn test_pgquant_sample_cov_rejects_duplicate_symbol_date() {
         let query = "SELECT s::text, DATE '2026-01-01' + i, r::float8
             FROM (VALUES
@@ -372,7 +479,7 @@ mod tests {
         let _ = super::pgquant_sample_cov(query).unwrap();
     }
 
-    #[pg_test(error = "pgquant_covariance: duplicate symbol/date pair for A on 2026-01-01")]
+    #[pg_test(error = "pgquant_sample_cov: duplicate symbol/date pair for A on 2026-01-01")]
     fn test_pgquant_sample_cov_matrix_rejects_duplicate_symbol_date() {
         let query = "SELECT s::text, DATE '2026-01-01' + i, r::float8
             FROM (VALUES
@@ -389,7 +496,7 @@ mod tests {
         let _ = super::pgquant_sample_cov_matrix(query).unwrap();
     }
 
-    #[pg_test(error = "pgquant_covariance: duplicate symbol/date pair for A on 2026-01-01")]
+    #[pg_test(error = "pgquant_shrinkage_cov_lw: duplicate symbol/date pair for A on 2026-01-01")]
     fn test_pgquant_shrinkage_cov_lw_rejects_duplicate_symbol_date() {
         let query = "SELECT s::text, DATE '2026-01-01' + i, r::float8
             FROM (VALUES
@@ -406,7 +513,7 @@ mod tests {
         let _ = super::pgquant_shrinkage_cov_lw(query).unwrap();
     }
 
-    #[pg_test(error = "pgquant_covariance: duplicate symbol/date pair for A on 2026-01-01")]
+    #[pg_test(error = "pgquant_shrinkage_cov_lw: duplicate symbol/date pair for A on 2026-01-01")]
     fn test_lw_matrix_rejects_duplicate_symbol_date() {
         let query = "SELECT s::text, DATE '2026-01-01' + i, r::float8
             FROM (VALUES
