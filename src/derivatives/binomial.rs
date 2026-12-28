@@ -370,7 +370,7 @@ mod unit_tests {
             compute_binomial_american(100.0, 100.0, 1.0, 0.05, 1e308, true, 0.0, 500).unwrap_err();
         assert_eq!(err, "Option price overflowed: inputs are too extreme");
     }
-    
+
     #[test]
     fn test_terminal_overflow_convergence_threshold() {
         let overflow_6000 =
