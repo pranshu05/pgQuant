@@ -26,6 +26,8 @@ use pgrx::prelude::*;
 ///     cov_matrix => ARRAY[0.04, 0.01, 0.01, 0.09]
 /// );
 /// ```
+use crate::optimization::validation;
+
 #[pg_extern]
 #[allow(clippy::type_complexity)]
 pub fn pgquant_risk_decomposition(
@@ -66,6 +68,12 @@ pub fn pgquant_risk_decomposition(
     if cov_matrix.iter().any(|v| !v.is_finite()) {
         pgrx::error!("Covariance matrix must contain only finite values.");
     }
+
+    // Reject asymmetric covariance matrices
+    if !validation::is_symmetric(&cov_matrix, n) {
+        pgrx::error!("Covariance matrix must be symmetric.");
+    }
+
     // Validate weights sum to ~1.0 (tolerance for floating-point)
     let w_sum: f64 = weights.iter().sum();
     if (w_sum - 1.0).abs() > 1e-6 {
@@ -163,6 +171,14 @@ mod tests {
     fn test_risk_decomposition_nan_weights() {
         let weights = vec![f64::NAN, 0.4];
         let cov = vec![0.04, 0.01, 0.01, 0.09];
+
+        let _ = pgquant_risk_decomposition(weights, cov);
+    }
+
+    #[pg_test(error = "Covariance matrix must be symmetric.")]
+    fn test_risk_decomposition_asymmetric_covariance() {
+        let weights = vec![0.5, 0.5];
+        let cov = vec![0.04, 0.01, 0.03, 0.05];
 
         let _ = pgquant_risk_decomposition(weights, cov);
     }
