@@ -30,7 +30,12 @@ pub fn compute_es_backtest(
     let mut n_exceptions = 0;
     let mut mean = 0.0;
     let mut m2 = 0.0;
-    for (i, ((&r, &var), &es)) in returns.iter().zip(var_forecast).zip(es_forecast).enumerate() {
+    for (i, ((&r, &var), &es)) in returns
+        .iter()
+        .zip(var_forecast)
+        .zip(es_forecast)
+        .enumerate()
+    {
         if !r.is_finite() || !var.is_finite() || !es.is_finite() {
             return Err("Returns and forecasts must be finite");
         }
