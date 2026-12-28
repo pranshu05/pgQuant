@@ -95,6 +95,32 @@ mod tests {
     }
 
     #[pg_test]
+    fn pg_risk_budget_sql_matches_risk_parity_three_assets() {
+        assert_sql(
+            "WITH input AS (
+                SELECT ARRAY[
+                    0.04, 0.006, 0.002,
+                    0.006, 0.09, 0.009,
+                    0.002, 0.009, 0.01
+                ]::float8[] AS cov
+             ), result AS (
+                SELECT
+                    pgquant_risk_budget_optimize(
+                        cov, array_fill(1.0::float8 / 3.0, ARRAY[3])
+                    ) AS actual,
+                    pgquant_risk_parity_optimize(cov) AS expected
+                FROM input
+             )
+             SELECT cardinality(actual) = 3
+                AND cardinality(expected) = 3
+                AND abs(actual[1] - expected[1]) < 1e-6
+                AND abs(actual[2] - expected[2]) < 1e-6
+                AND abs(actual[3] - expected[3]) < 1e-6
+             FROM result",
+        );
+    }
+
+    #[pg_test]
     fn pg_risk_budget_sql_null_arguments() {
         assert_sql(
             "SELECT
