@@ -93,6 +93,8 @@ Computes weighted portfolio returns and an equity curve starting from 1.0.
 - Empty, all-zero, non-finite or incorrectly sized weights raise errors.
 - Duplicate symbol/date observations raise errors.
 - A single symbol with weight 1.0 reproduces its simple returns.
+- The equity curve is a rebalanced portfolio: the weights apply to every period's return, not to a position that is bought once and left to drift. Buy-and-hold would give a different curve as soon as the weights would have moved.
+- A return across a gap counts as one period. When the symbols share no price on a date, that date is dropped and the next return spans the whole interval, so a two-week gap produces one two-week return rather than ten daily ones. The `date` column always names the later of the two dates.
 
 **Arguments:** A price query and an array of weights.
 

@@ -257,10 +257,12 @@ SELECT * FROM pgquant_es_backtest(
 );
 ```
 
+The confidence is 0.5 in that example only to keep the arithmetic small; real backtests use 0.95 or 0.99.
+
 An exception occurs when `return < -VaR`. Set `L = -return / ES` on exceptions and zero otherwise. With T periods and alpha = 1 − confidence, the single output row reports:
 
 - `n_exceptions` counts the exceptions. Equality with the threshold does not count.
-- `z1 = 1 - sum(L) / n_exceptions` measures severity conditional on a breach. It is NULL without exceptions.
+- `z1 = 1 - sum(L) / n_exceptions` measures severity conditional on a breach. It is NULL without exceptions, and with a single exception it collapses to that one day's loss ratio, so it says nothing about the tail as a whole.
 - `z2 = 1 - mean(L) / alpha` reflects both frequency and severity. It equals 1 without exceptions.
 - `p_value_z2` tests for underestimated risk in the lower tail of Z2.
 

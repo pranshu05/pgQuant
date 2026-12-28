@@ -1,3 +1,4 @@
+use crate::optimization::validation;
 use pgrx::prelude::*;
 
 /// Decomposes portfolio risk into per-asset contributions.
@@ -26,7 +27,6 @@ use pgrx::prelude::*;
 ///     cov_matrix => ARRAY[0.04, 0.01, 0.01, 0.09]
 /// );
 /// ```
-use crate::optimization::validation;
 
 #[pg_extern]
 #[allow(clippy::type_complexity)]
