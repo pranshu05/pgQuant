@@ -1,5 +1,6 @@
 pub mod beta_alpha;
 pub mod drawdown;
+pub mod es_backtest;
 pub mod portfolio;
 pub mod ratios;
 pub mod rolling_var_es;

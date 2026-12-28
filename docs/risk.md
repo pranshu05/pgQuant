@@ -240,6 +240,32 @@ An **exception** is `returns[i] < -var_forecast[i]`, so `var_forecast` is a posi
 
 Some statistics are genuinely undefined and come back `NULL` rather than as an error: `lr_uc` needs at least one exception and at least one non-exception, `lr_ind` additionally needs a transition out of an exception state, and `lr_cc` is `NULL` whenever either part is.
 
+## Backtesting Expected Shortfall
+
+### `pgquant_es_backtest(returns DOUBLE PRECISION[], var_forecast DOUBLE PRECISION[], es_forecast DOUBLE PRECISION[], confidence DOUBLE PRECISION)`
+
+VaR coverage counts exceptions. Expected Shortfall (ES) also asks how large the losses were on those days. Pair each signed return with the positive VaR and ES forecasts made for that period. All three arrays must be nonempty, equally long and finite. Each ES must be at least its VaR, and confidence must lie strictly between 0 and 1.
+
+```sql
+SELECT * FROM pgquant_es_backtest(
+    ARRAY[-0.04, -0.02, -0.06]::float8[],
+    ARRAY[ 0.01,  0.02,  0.03]::float8[],
+    ARRAY[ 0.02,  0.02,  0.04]::float8[],
+    0.5
+);
+```
+
+An exception occurs when `return < -VaR`. Set `L = -return / ES` on exceptions and zero otherwise. With T periods and alpha = 1 − confidence, the single output row reports:
+
+- `n_exceptions` counts the exceptions. Equality with the threshold does not count.
+- `z1 = 1 - sum(L) / n_exceptions` measures severity conditional on a breach. It is NULL without exceptions.
+- `z2 = 1 - mean(L) / alpha` reflects both frequency and severity. It equals 1 without exceptions.
+- `p_value_z2` tests for underestimated risk in the lower tail of Z2.
+
+Here the loss ratios are 2, 0 and 1.5. The two exceptions give Z1 = −0.75 and Z2 = −4/3. Both statistics target zero under correct forecasts. Negative values indicate worse tail losses than predicted.
+
+The statistics follow [Acerbi and Szekely (2014), equations (4) and (6)](https://www.msci.com/documents/10199/22aa9922-f874-4060-b77a-0f0e267a489b). The point forecasts do not specify a distribution to simulate. We approximate the one-sided p-value using the standard normal CDF at `(alpha - mean(L)) * sqrt(T) / sample_sd(L)`, including zeros. This assumes independent observations with finite variance and enough exceptions for a normal approximation. Sparse or clustered exceptions can make it unreliable, especially in a tiny example like this one. The p-value is NULL for a single observation or a zero or nonfinite sample variance.
+
 ## Drawdown
 
 A drawdown is the fall from a running peak: `1 - W_t / peak_t`, where `W` is a wealth index built from the returns and `peak` is its highest value so far. The maximum drawdown is the worst such fall, and it is the number people quote when they ask "how bad did this get".
