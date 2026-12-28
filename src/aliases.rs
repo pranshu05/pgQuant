@@ -294,6 +294,29 @@ pub fn pgq_rolling_var_es(
     crate::risk::rolling_var_es::pgquant_rolling_var_es(query, window, confidence)
 }
 
+/// `pgq_` alias for [`crate::risk::es_backtest::pgquant_es_backtest`].
+#[allow(clippy::type_complexity)]
+#[pg_extern]
+pub fn pgq_es_backtest(
+    returns: Vec<f64>,
+    var_forecast: Vec<f64>,
+    es_forecast: Vec<f64>,
+    confidence: f64,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(z1, Option<f64>),
+            name!(z2, f64),
+            name!(p_value_z2, Option<f64>),
+            name!(n_exceptions, i32),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::risk::es_backtest::pgquant_es_backtest(returns, var_forecast, es_forecast, confidence)
+}
+
 /// `pgq_` alias for [`crate::risk::var_backtest::pgquant_var_backtest`].
 #[allow(clippy::type_complexity)]
 #[pg_extern]
