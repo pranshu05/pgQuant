@@ -348,7 +348,15 @@ with a Frobenius distance of approximately 0.282842712475.
   bound on the distance to the exact minimizer.
 - The iteration limit must be positive.
 - Paired entries differing by at most 1e-8 in absolute correlation
-  units are averaged. Larger asymmetries raise errors.
+  units are averaged. Larger asymmetries raise errors. The test is
+  absolute here rather than relative because a correlation matrix has
+  a unit diagonal, so the geometric mean of any two variances is one
+  and the two forms agree; the optimizers take general covariance
+  matrices, which is why they use the relative version.
+- Pass a correlation matrix, not a covariance matrix. The diagonal
+  is replaced with one, so a covariance matrix comes back as a
+  correlation matrix with no other sign of the mix-up than a
+  `frobenius_distance` that looks far too large for the change.
 - Input diagonal entries are replaced with one before iteration,
   because their contribution to the squared objective is constant.
 - Distance is calculated against the original input, including
