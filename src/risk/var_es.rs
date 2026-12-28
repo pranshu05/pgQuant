@@ -129,6 +129,79 @@ pub fn compute_es_historical(returns: Vec<f64>, confidence: f64) -> Result<f64, 
     compute_var_es_historical(returns, confidence).map(|(_, es)| es)
 }
 
+/// Computes deterministic filtered historical VaR and ES using EWMA.
+///
+/// Returns are standardized using one-step-ahead volatility forecasts
+/// and rescaled using the forecast after the final observation.
+/// Uses the same quantile and tail convention as historical VaR and ES.
+pub fn compute_var_es_fhs(
+    returns: &[f64],
+    confidence: f64,
+    lambda: f64,
+) -> Result<(f64, f64), &'static str> {
+    if !(confidence > 0.0 && confidence < 1.0) {
+        return Err("Confidence must be strictly between 0.0 and 1.0 (e.g., 0.95)");
+    }
+
+    if returns.len() < 2 {
+        return Err("FHS requires at least two returns");
+    }
+
+    if !lambda.is_finite() || lambda <= 0.0 || lambda >= 1.0 {
+        return Err("Lambda must be between 0 and 1 (exclusive).");
+    }
+
+    if returns.iter().any(|r| !r.is_finite()) {
+        return Err("Returns array cannot contain NaN or infinite values");
+    }
+
+    if returns.iter().all(|&r| r == returns[0]) {
+        return Err("FHS requires a non-constant return series");
+    }
+
+    // Match pgquant_ewma_vol's initial variance.
+    let mut variance = returns[0] * returns[0];
+    let mut residuals = Vec::with_capacity(returns.len() - 1);
+
+    for (index, &r) in returns.iter().enumerate() {
+        if !variance.is_finite() {
+            return Err("EWMA variance must be finite");
+        }
+
+        // The first standardized residual is an initialization artifact.
+        // Skip it, and any later observation with zero forecast volatility.
+        if index > 0 && variance > 0.0 {
+            let residual = r / variance.sqrt();
+            if !residual.is_finite() {
+                return Err("Standardized returns must be finite");
+            }
+            residuals.push(residual);
+        }
+
+        variance = lambda * variance + (1.0 - lambda) * (r * r);
+    }
+
+    if residuals.is_empty() {
+        return Err("FHS requires at least one usable standardized return");
+    }
+
+    if variance <= 0.0 || !variance.is_finite() {
+        return Err("EWMA variance must be strictly positive and finite");
+    }
+
+    let forecast = variance.sqrt();
+    let (var, es) = compute_var_es_historical(residuals, confidence)?;
+
+    let filtered_var = var * forecast;
+    let filtered_es = es * forecast;
+
+    if !filtered_var.is_finite() || !filtered_es.is_finite() {
+        return Err("Filtered VaR and ES must be finite");
+    }
+
+    Ok((filtered_var, filtered_es))
+}
+
 /// Standalone mathematical computation for Gaussian VaR.
 pub fn compute_var_gaussian(mean: f64, stddev: f64, confidence: f64) -> Result<f64, &'static str> {
     if confidence.is_nan() || confidence <= 0.0 || confidence >= 1.0 {
@@ -233,6 +306,32 @@ pub fn pgquant_es_historical(returns: Vec<f64>, confidence: f64) -> f64 {
     compute_es_historical(returns, confidence).unwrap_or_else(|e| pgrx::error!("{}", e))
 }
 
+/// Computes deterministic filtered historical Value at Risk using EWMA.
+/// Returns the loss quantile rescaled by the next volatility forecast.
+#[pg_extern]
+pub fn pgquant_var_fhs(
+    returns: Vec<f64>,
+    confidence: default!(f64, 0.95),
+    lambda: default!(f64, 0.94),
+) -> f64 {
+    compute_var_es_fhs(&returns, confidence, lambda)
+        .unwrap_or_else(|e| pgrx::error!("{}", e))
+        .0
+}
+
+/// Computes deterministic filtered historical Expected Shortfall using EWMA.
+/// Uses the same tail convention as historical Expected Shortfall.
+#[pg_extern]
+pub fn pgquant_es_fhs(
+    returns: Vec<f64>,
+    confidence: default!(f64, 0.95),
+    lambda: default!(f64, 0.94),
+) -> f64 {
+    compute_var_es_fhs(&returns, confidence, lambda)
+        .unwrap_or_else(|e| pgrx::error!("{}", e))
+        .1
+}
+
 /// Computes parametric Value at Risk (VaR) assuming a normal distribution.
 /// `mean` and `stddev` are the distribution parameters (e.g. daily mean and stddev).
 /// Returns a positive number representing the expected loss magnitude.
@@ -265,6 +364,176 @@ pub fn pgquant_es_t(mean: f64, stddev: f64, dof: f64, confidence: f64) -> f64 {
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    #[test]
+    fn test_fhs_hand_computed_example() {
+        // Returns: [0.02, -0.04, -0.01], lambda = 0.5.
+        // Forecast variances: 0.0004, 0.0004, 0.001.
+        // Usable residuals: -2, -0.01/sqrt(0.001).
+        // Next forecast variance: 0.00055.
+        let returns = [0.02, -0.04, -0.01];
+        let (var, es) = compute_var_es_fhs(&returns, 0.5, 0.5).unwrap();
+
+        let forecast = 0.00055_f64.sqrt();
+
+        let expected_var = 2.0 * forecast;
+        let expected_es = 2.0 * forecast;
+
+        assert!((var - expected_var).abs() < 1e-12);
+        assert!((es - expected_es).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_fhs_converges_to_historical() {
+        let returns = vec![0.01, -0.02, 0.03, -0.04, 0.005, -0.01];
+
+        for confidence in [0.5, 0.90, 0.95, 0.99] {
+            let historical = compute_var_es_historical(returns[1..].to_vec(), confidence).unwrap();
+
+            let filtered = compute_var_es_fhs(&returns, confidence, 0.9999).unwrap();
+
+            assert!((filtered.0 - historical.0).abs() < 1e-4);
+            assert!((filtered.1 - historical.1).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn test_fhs_reacts_to_recent_volatility_spike() {
+        let mut returns: Vec<f64> = (0..100)
+            .map(|i| if i % 2 == 0 { 0.01 } else { -0.01 })
+            .collect();
+
+        returns.extend_from_slice(&[-0.08, 0.08, -0.08, 0.08]);
+
+        let historical = compute_var_es_historical(returns.clone(), 0.95).unwrap();
+
+        let filtered = compute_var_es_fhs(&returns, 0.95, 0.94).unwrap();
+
+        assert!(filtered.0 > historical.0 * 1.5);
+        assert!(filtered.1 > historical.1);
+    }
+
+    #[test]
+    fn test_fhs_reacts_to_recent_calm_period() {
+        let mut returns: Vec<f64> = (0..100)
+            .map(|i| if i % 2 == 0 { 0.08 } else { -0.08 })
+            .collect();
+
+        returns.extend((0..200).map(|i| if i % 2 == 0 { 0.01 } else { -0.01 }));
+
+        let historical = compute_var_es_historical(returns.clone(), 0.95).unwrap();
+
+        let filtered = compute_var_es_fhs(&returns, 0.95, 0.94).unwrap();
+
+        assert!(filtered.0 < historical.0);
+        assert!(filtered.1 < historical.1);
+    }
+
+    #[test]
+    fn test_fhs_invalid_return_series() {
+        for returns in [
+            vec![],
+            vec![0.01],
+            vec![0.01; 5],
+            vec![0.0; 5],
+            vec![0.01, f64::NAN],
+            vec![0.01, f64::INFINITY],
+            vec![0.01, f64::NEG_INFINITY],
+            vec![0.0, 0.0, -0.02],
+            vec![f64::MAX, -0.01],
+        ] {
+            assert!(
+                compute_var_es_fhs(&returns, 0.95, 0.94).is_err(),
+                "Expected error for {:?}",
+                returns
+            );
+        }
+    }
+
+    #[test]
+    fn test_fhs_accepts_zero_initial_return() {
+        let returns = [0.0, -0.02, -0.01];
+
+        let (var, es) = compute_var_es_fhs(&returns, 0.95, 0.5).unwrap();
+
+        let expected = 0.01 / 0.0002_f64.sqrt() * 0.00015_f64.sqrt();
+
+        assert!((var - expected).abs() < 1e-12);
+        assert!((es - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_fhs_skips_multiple_initial_zeros() {
+        let a = [0.0, -0.02, -0.01];
+        let b = [0.0, 0.0, 0.0, -0.02, -0.01];
+
+        assert_eq!(
+            compute_var_es_fhs(&a, 0.95, 0.5).unwrap(),
+            compute_var_es_fhs(&b, 0.95, 0.5).unwrap()
+        );
+    }
+
+    #[test]
+    fn test_fhs_rejects_no_usable_residuals() {
+        assert_eq!(
+            compute_var_es_fhs(&[0.0, 0.0, -0.02], 0.95, 0.5),
+            Err("FHS requires at least one usable standardized return")
+        );
+    }
+
+    #[test]
+    fn test_fhs_excludes_seed_residual() {
+        let (var, es) = compute_var_es_fhs(&[-0.02, 0.01], 0.95, 0.5).unwrap();
+
+        let expected = -0.5 * 0.00025_f64.sqrt();
+
+        assert!((var - expected).abs() < 1e-12);
+        assert!((es - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_fhs_fixed_count_tail_with_ties() {
+        let (var, es) = compute_var_es_fhs(&[1.0, -1.0, -1.0, -2.0], 0.4, 0.5).unwrap();
+
+        let forecast = 2.5_f64.sqrt();
+
+        assert!((var - forecast).abs() < 1e-12);
+        assert!((es - 1.5 * forecast).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_fhs_invalid_lambda() {
+        let returns = [0.01, -0.02, 0.03];
+
+        for lambda in [
+            -0.1,
+            0.0,
+            1.0,
+            1.1,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            assert!(compute_var_es_fhs(&returns, 0.95, lambda).is_err());
+        }
+    }
+
+    #[test]
+    fn test_fhs_invalid_confidence() {
+        let returns = [0.01, -0.02, 0.03];
+
+        for confidence in [
+            -0.1,
+            0.0,
+            1.0,
+            1.1,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            assert!(compute_var_es_fhs(&returns, confidence, 0.94).is_err());
+        }
+    }
 
     #[test]
     fn cf_gaussian_limit() {
@@ -495,6 +764,57 @@ mod unit_tests {
 #[pg_schema]
 mod tests {
     use super::*;
+
+    #[pg_test]
+    fn test_pg_fhs_values() {
+        let returns = vec![0.02, -0.04, -0.01];
+        let forecast = 0.00055_f64.sqrt();
+
+        let var = pgquant_var_fhs(returns.clone(), 0.5, 0.5);
+        let es = pgquant_es_fhs(returns, 0.5, 0.5);
+
+        assert!((var - 2.0 * forecast).abs() < 1e-12);
+        assert!((es - 2.0 * forecast).abs() < 1e-12);
+    }
+
+    #[pg_test]
+    fn test_pg_fhs_sql_defaults() {
+        let matches = Spi::get_one::<bool>(
+            "SELECT
+                pgquant_var_fhs(ARRAY[0.02,-0.04,-0.01]::float8[])
+                = pgquant_var_fhs(
+                    ARRAY[0.02,-0.04,-0.01]::float8[], 0.95, 0.94
+                )
+                AND
+                pgquant_es_fhs(ARRAY[0.02,-0.04,-0.01]::float8[])
+                = pgquant_es_fhs(
+                    ARRAY[0.02,-0.04,-0.01]::float8[], 0.95, 0.94
+                )",
+        )
+        .unwrap();
+
+        assert_eq!(matches, Some(true));
+    }
+
+    #[pg_test(error = "Lambda must be between 0 and 1 (exclusive).")]
+    fn test_pg_fhs_invalid_lambda() {
+        pgquant_var_fhs(vec![0.01, -0.02], 0.95, 1.0);
+    }
+
+    #[pg_test(error = "FHS requires at least two returns")]
+    fn test_pg_fhs_empty_returns() {
+        pgquant_es_fhs(vec![], 0.95, 0.94);
+    }
+
+    #[pg_test(error = "FHS requires a non-constant return series")]
+    fn test_pg_fhs_constant_returns() {
+        pgquant_var_fhs(vec![0.01; 5], 0.95, 0.94);
+    }
+
+    #[pg_test(error = "Returns array cannot contain NaN or infinite values")]
+    fn test_pg_fhs_nonfinite_returns() {
+        pgquant_es_fhs(vec![0.01, f64::NAN], 0.95, 0.94);
+    }
 
     #[pg_test]
     fn test_pg_cf() {
