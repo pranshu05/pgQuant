@@ -69,7 +69,7 @@ pub fn pgquant_risk_decomposition(
         pgrx::error!("Covariance matrix must contain only finite values.");
     }
 
-// Reject asymmetric covariance matrices
+    // Reject asymmetric covariance matrices
     if !validation::is_symmetric(&cov_matrix, n) {
         pgrx::error!("Covariance matrix must be symmetric.");
     }
