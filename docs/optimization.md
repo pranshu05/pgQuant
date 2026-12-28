@@ -174,3 +174,5 @@ Both mean-variance functions reject an empty `returns` array, a covariance array
 `pgquant_risk_parity_optimize` rejects an empty covariance matrix, and `pgquant_hrp_optimize` requires a symmetric matrix with a positive diagonal; a cluster with non-positive variance raises an error rather than producing `NaN` weights.
 
 `pgquant_black_litterman` expects `P` to be `K * N`, `Q` to be `K` and `Omega` to be `K * K`, all consistent with the number of views.
+
+`pgquant_mv_optimize_unconstrained`, `pgquant_mv_optimize_constrained`, `pgquant_risk_parity_optimize`, `pgquant_hrp_optimize` and `pgquant_portfolio_var_es` reject an asymmetric covariance matrix with `Covariance matrix must be symmetric.`, and `pgquant_black_litterman` applies the same test to its covariance and to `Omega`, reporting `Omega matrix must be symmetric.`. The test is relative: each pair of mirrored entries may differ by at most `1e-8` times the geometric mean of the two corresponding variances, so rounding is tolerated and a matrix assembled from one triangle of a correlation table, or from a source that rounds each cell independently, is refused.

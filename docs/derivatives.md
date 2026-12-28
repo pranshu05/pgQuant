@@ -102,6 +102,8 @@ Two results worth sanity-checking against:
   ```
   The American put comes out above the European one, which is the early-exercise premium. Run the same pair with `'call'` and the two agree, because a call with no dividend has nothing to gain from early exercise.
 
+The tree carries node prices in log space and exponentiates once per node, so a large `volatility` no longer overflows the price to infinity part-way down the tree. When the terminal price is still outside the range of a double, the function raises `Option price overflowed: inputs are too extreme` rather than returning `Infinity`.
+
 At `time = 0` the price is intrinsic. With `volatility = 0` the underlying follows the deterministic path `S(t) = spot * e^((rate - dividend_yield) * t)`, early exercise is still checked along that path, and the price is the best discounted intrinsic value over the life of the option, so it is never below immediate intrinsic value.
 
 ## Errors

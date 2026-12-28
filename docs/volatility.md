@@ -125,7 +125,7 @@ The same model with Student-t innovations, which lets the likelihood account for
 
 ## Errors
 
-`pgquant_rolling_vol` rejects a window of `1` or less, and rejects any `NaN` or infinite return in the query result rather than skipping the row.
+`pgquant_rolling_vol` rejects a window of `1` or less, rejects any `NaN` or infinite return in the query result rather than skipping the row, and rejects a duplicate `(symbol, date)` pair with `pgquant_rolling_vol: duplicate symbol/date pair for <symbol> on <date>`.
 
 `pgquant_ewma_vol` requires `lambda` strictly between `0` and `1`; `0`, `1`, `NaN` and the infinities all raise an error. An empty array returns an empty array.
 

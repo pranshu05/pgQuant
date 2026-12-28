@@ -127,7 +127,7 @@ covariance matrix, which remains singular. Extremely small values
 are subject to floating-point underflow, and arithmetic overflow
 is rejected.
 
-OAS complements Ledoit-Wolf rather than replacing it.
+OAS complements Ledoit-Wolf rather than replacing it. Reach for Ledoit-Wolf when you want an intensity estimated from the data without a distributional assumption, which holds up better on returns with fat tails. Reach for OAS when the panel is short relative to the number of symbols and a Gaussian prior is acceptable: its intensity is derived under that assumption and it shrinks hardest exactly where the sample matrix is noisiest, so on the same panel the two can differ by a lot, and OAS is usually the stronger of the two when `T / N` is small.
 
 Reference: [Chen et al. (2010)](https://arxiv.org/abs/0907.4698),
 DOI: [10.1109/TSP.2010.2053029](https://doi.org/10.1109/TSP.2010.2053029).
