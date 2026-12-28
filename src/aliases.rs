@@ -445,6 +445,27 @@ pub fn pgq_covariance_diagnostics(
     crate::covariance::diagnostics_sql::pgquant_covariance_diagnostics(cov_matrix)
 }
 
+/// `pgq_` alias for [`crate::covariance::nearest_correlation_sql::pgquant_nearest_correlation`].
+#[pg_extern(strict)]
+pub fn pgq_nearest_correlation(
+    input_matrix: pgrx::Array<'_, f64>,
+    tolerance: default!(f64, 0.000000000001),
+    max_iterations: default!(i32, 4000),
+) -> TableIterator<
+    'static,
+    (
+        name!(corr_matrix, Vec<f64>),
+        name!(iterations, i32),
+        name!(frobenius_distance, f64),
+    ),
+> {
+    crate::covariance::nearest_correlation_sql::pgquant_nearest_correlation(
+        input_matrix,
+        tolerance,
+        max_iterations,
+    )
+}
+
 /// `pgq_` alias for [`crate::covariance::oas::pgquant_shrinkage_cov_oas`].
 #[pg_extern]
 pub fn pgq_shrinkage_cov_oas(

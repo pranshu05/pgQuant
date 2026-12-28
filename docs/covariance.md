@@ -293,9 +293,86 @@ The eigensolver has a finite iteration budget.
 The function diagnoses matrices without changing existing portfolio
 risk or optimization behavior.
 
+## Nearest correlation matrix
+
+The pgquant_nearest_correlation function approximates the nearest
+correlation matrix in the Frobenius norm using Higham's modified
+alternating projections algorithm with Dykstra's correction.
+
+A final feasibility normalization and numerical PSD verification
+ensure that the result satisfies the documented feasibility criterion.
+
+### SQL interface
+
+    pgquant_nearest_correlation(
+        input_matrix DOUBLE PRECISION[],
+        tolerance DOUBLE PRECISION DEFAULT 1e-12,
+        max_iterations INTEGER DEFAULT 4000
+    )
+
+The input follows the flattened row-major matrix convention.
+PostgreSQL array elements are read in storage order; array dimension
+metadata is not used to determine the square matrix shape.
+Pass a one-dimensional row-major array for clarity.
+
+| Column | Type | Description |
+|---|---|---|
+| corr_matrix | DOUBLE PRECISION[] | Repaired correlation matrix |
+| iterations | INTEGER | Number of repair iterations |
+| frobenius_distance | DOUBLE PRECISION | Distance from the original input |
+
+The pgq_nearest_correlation alias has the same signature and behavior.
+
+### Example
+
+    SELECT *
+    FROM pgquant_nearest_correlation(
+        ARRAY[1.0, 1.2, 1.2, 1.0]::DOUBLE PRECISION[]
+    );
+
+The repaired matrix is numerically equivalent to [1, 1, 1, 1],
+with a Frobenius distance of approximately 0.282842712475.
+
+### Numerical behavior and limitations
+
+- Exactly symmetric unit-diagonal matrices satisfying the numerical
+  PSD criterion are returned unchanged with zero iterations and zero
+  Frobenius distance.
+- Following covariance diagnostics, a matrix is numerically PSD when
+  its minimum eigenvalue is at least minus eight times the matrix
+  dimension, machine epsilon and the spectral radius. This criterion
+  is separate from the user-supplied convergence tolerance.
+  Small negative eigenvalues within this bound may be accepted.
+- Tolerance must be finite and strictly between zero and one.
+  It controls the relative convergence residual, not a direct
+  bound on the distance to the exact minimizer.
+- The iteration limit must be positive.
+- Paired entries differing by at most 1e-8 in absolute correlation
+  units are averaged. Larger asymmetries raise errors.
+- Input diagonal entries are replaced with one before iteration,
+  because their contribution to the squared objective is constant.
+- Distance is calculated against the original input, including
+  changes to diagonal entries and tolerated asymmetries.
+- Empty arrays, nonsquare lengths, NULL elements and nonfinite
+  input values raise errors.
+- NULL SQL arguments produce no rows.
+- Numerical failure or exhaustion of the iteration limit raises
+  an error instead of returning an unconverged matrix.
+- Repaired matrices may remain singular.
+- Dense eigendecomposition has cubic cost in matrix dimension,
+  and difficult inputs may require many iterations.
+
+This function repairs matrix feasibility rather than performing
+statistical noise reduction.
+
+Reference: N. J. Higham (2002), Computing the nearest correlation
+matrix - a problem from finance.
+
+https://doi.org/10.1093/imanum/22.3.329
+
 ## Errors
 
-Every function on this page needs at least two symbols and raises an error if the query returns fewer.
+Query-based covariance estimators on this page need at least two symbols and raises an error if the query returns fewer.
 
 The number of overlapping dates matters too, and the minimum differs: the sample and EWMA estimators need two, while the shrinkage estimators require at least three. Too few dates raises an error naming the minimum rather than returning a matrix built from nothing.
 
