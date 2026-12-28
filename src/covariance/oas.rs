@@ -157,9 +157,9 @@ pub fn compute_shrinkage_cov_oas_from_matrix(
     Ok(covariance)
 }
 
-pub fn compute_shrinkage_cov_oas_internal(query: &str) -> CovInternalResult {
+pub fn compute_shrinkage_cov_oas_internal(query: &str, function_name: &str) -> CovInternalResult {
     let (symbols, _, returns) =
-        match fetch_and_align_returns_with_validation(query, 3, "pgquant_shrinkage_cov_oas")? {
+        match fetch_and_align_returns_with_validation(query, 3, function_name)? {
             Some(result) => result,
             None => return Ok(None),
         };
@@ -185,7 +185,7 @@ pub fn pgquant_shrinkage_cov_oas(
     >,
     pgrx::spi::Error,
 > {
-    match compute_shrinkage_cov_oas_internal(query)? {
+    match compute_shrinkage_cov_oas_internal(query, "pgquant_shrinkage_cov_oas")? {
         Some((symbols, covariance)) => {
             Ok(TableIterator::new(flatten_cov_matrix(symbols, covariance)))
         }
@@ -202,7 +202,7 @@ pub fn pgquant_shrinkage_cov_oas_matrix(
     TableIterator<'static, (name!(symbols, Vec<String>), name!(cov_matrix, Vec<f64>))>,
     pgrx::spi::Error,
 > {
-    match compute_shrinkage_cov_oas_internal(query)? {
+    match compute_shrinkage_cov_oas_internal(query, "pgquant_shrinkage_cov_oas_matrix")? {
         Some((symbols, covariance)) => {
             let (symbols, flat) = flatten_cov_matrix_1d(symbols, covariance);
             Ok(TableIterator::new(std::iter::once((symbols, flat))))
@@ -447,18 +447,27 @@ mod tests {
         assert_eq!(cov, vec![0.0; 4]);
     }
 
-    #[pg_test(error = "pgquant_shrinkage_cov_oas: duplicate symbol/date pair for A on 2026-01-01")]
+    #[pg_test(
+        error = "pgquant_shrinkage_cov_oas_matrix: duplicate symbol/date pair for A on 2026-01-01"
+    )]
     fn pg_oas_duplicate_input() {
         let query = format!("{PANEL} UNION ALL SELECT 'A', DATE '2026-01-01', 1::float8");
 
         let _ = pgquant_shrinkage_cov_oas_matrix(&query);
     }
 
-    #[pg_test(error = "pgquant_shrinkage_cov_oas: Returns must contain only finite values")]
+    #[pg_test(error = "pgquant_shrinkage_cov_oas_matrix: Returns must contain only finite values")]
     fn pg_oas_nonfinite_unaligned_input() {
         let query = format!("{PANEL} UNION ALL SELECT 'A', DATE '2026-02-01', 'NaN'::float8");
 
         let _ = pgquant_shrinkage_cov_oas_matrix(&query);
+    }
+
+    #[pg_test(error = "pgquant_shrinkage_cov_oas: Returns must contain only finite values")]
+    fn pg_oas_scalar_nonfinite_input() {
+        let query = format!("{PANEL} UNION ALL SELECT 'A', DATE '2026-02-01', 'NaN'::float8");
+
+        let _ = pgquant_shrinkage_cov_oas(&query);
     }
 
     #[pg_test(error = "Need at least 2 symbols to compute covariance")]
