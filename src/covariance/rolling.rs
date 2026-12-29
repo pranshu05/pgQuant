@@ -274,7 +274,9 @@ pub fn pgquant_rolling_cov_matrix(
 
     let window = window as usize;
 
-    let Some((symbols, dates, data)) = fetch_and_align_returns_with_dates(query, 0, true)? else {
+    let Some((symbols, dates, data)) =
+        fetch_and_align_returns_with_dates(query, 0, "pgquant_rolling_cov_matrix")?
+    else {
         return Ok(TableIterator::new(std::iter::empty()));
     };
 
