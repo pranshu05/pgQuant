@@ -166,7 +166,7 @@ The Cornish-Fisher expansion adjusts the normal quantile using the sample skewne
   ```sql
   SELECT pgquant_var_cf(ARRAY[0.01, -0.02, 0.03, -0.05, 0.0, 0.02]::double precision[], 0.95);
   ```
-  The expansion is only monotonic for some combinations of skewness and kurtosis. When the fitted quantile curve is not monotonic the function raises an error instead of returning a quantile that does not mean anything.
+  The expansion is only monotonic for some combinations of skewness and kurtosis. The function requires the fitted quantile curve to be increasing from the median out to the requested quantile, and the expected shortfall that comes off the same curve to be at least the VaR. When either fails it raises an error instead of returning a number that does not mean anything. Beyond the requested quantile the curve enters only through the ES, which is the exact integral of the same polynomial, so the ES is the one that checks the rest of the tail.
 
 ### `pgquant_es_cf(returns DOUBLE PRECISION[], confidence DOUBLE PRECISION)`
 - **Arguments:** as above.

@@ -38,21 +38,40 @@ fn cornish_fisher(returns: &[f64], confidence: f64) -> Result<(f64, f64), &'stat
     };
     let skew = clean(third / n);
     let excess = clean(fourth / n - 3.0);
-    // q(z) = a z³ + b (z² - 1) + c z. Its derivative must stay
-    // nonnegative on the whole real line for q to define a quantile.
+    // q(z) = a z³ + b (z² - 1) + c z is a quantile curve only where its
+    // derivative q'(z) = 3a z² + 2b z + c stays nonnegative. The function reads
+    // the curve between the median (z = 0) and the requested quantile, so that
+    // stretch is the one that has to be monotone: a curve that turns over inside
+    // it returns a number no distribution has. Beyond the requested quantile the
+    // curve enters only through the ES integral below, which is the exact
+    // integral of the same polynomial, so the extra requirement there is that
+    // the ES still sits at or above the VaR.
     let a = excess / 24.0 - skew * skew / 18.0;
     let b = skew / 6.0;
     let c = 1.0 - excess / 8.0 + 5.0 * skew * skew / 36.0;
-    if a < 0.0 || c < 0.0 || b * b > 3.0 * a * c {
-        return Err("Non-monotonic Cornish-Fisher quantile for this skewness and excess kurtosis");
-    }
     let normal =
         Normal::new(0.0, 1.0).map_err(|_| "Failed to initialize standard Normal distribution")?;
     let z = -normal.inverse_cdf(confidence);
+    let derivative = |x: f64| 3.0 * a * x * x + 2.0 * b * x + c;
+    let (lo, hi) = if z < 0.0 { (z, 0.0) } else { (0.0, z) };
+    let mut min_derivative = derivative(lo).min(derivative(hi));
+    if a != 0.0 {
+        // The derivative is a parabola, so its turning point is the minimum on
+        // the stretch whenever it lies inside.
+        let vertex = -b / (3.0 * a);
+        if vertex > lo && vertex < hi {
+            min_derivative = min_derivative.min(derivative(vertex));
+        }
+    }
     let q = a * z.powi(3) + b * (z * z - 1.0) + c * z;
     // Integrating q(u) φ(u) up to z gives -φ(z)[a(z²+2) + bz + c].
     let tail = normal.pdf(z) / (1.0 - confidence) * (a * (z * z + 2.0) + b * z + c);
-    Ok((-mean - stddev * q, -mean + stddev * tail))
+    let var = -mean - stddev * q;
+    let es = -mean + stddev * tail;
+    if min_derivative < 0.0 || !(es >= var) {
+        return Err("Non-monotonic Cornish-Fisher quantile for this skewness and excess kurtosis");
+    }
+    Ok((var, es))
 }
 
 #[pg_extern]
@@ -560,7 +579,55 @@ mod unit_tests {
         assert!(cornish_fisher(&[0., 1., 2., f64::NAN], 0.95).is_err());
         assert!(cornish_fisher(&[0.; 3], 0.95).is_err());
         assert!(cornish_fisher(&[-1., 1., 0., 0., 0., 0.], 1.).is_err());
-        assert!(cornish_fisher(&[-1., 1., -1., 1.], 0.95)
+        assert!(cornish_fisher(&[-1., 1., -1., 1.], 0.99)
+            .unwrap_err()
+            .contains("Non-monotonic"));
+    }
+
+    #[test]
+    fn cf_accepts_the_documented_example() {
+        // docs/risk.md prints this series. Its excess kurtosis is negative, so
+        // the cubic coefficient is negative and the old all-real-line test
+        // rejected the example the documentation shipped.
+        let x = [0.01, -0.02, 0.03, -0.05, 0.0, 0.02];
+        let (var, es) = cornish_fisher(&x, 0.95).unwrap();
+        assert!((var - 0.055_518_376_194_423_03).abs() < 1e-9);
+        assert!((es - 0.066_433_097_614_639_96).abs() < 1e-9);
+        assert!(es > var);
+    }
+
+    #[test]
+    fn cf_accepts_near_normal_samples() {
+        // Two iid normal draws. Each has a negative cubic coefficient, which the
+        // old test rejected, and each is monotone from the median to the 95%
+        // quantile, which is all the quantile needs.
+        let n12 = [
+            0.466221, -0.106427, -3.285256, -0.874536, -1.077864, 0.279081, 0.652317, 1.627132,
+            0.762742, 0.413813, -0.686495, -0.094399,
+        ];
+        let n16 = [
+            -0.978421, 0.183302, 0.105071, 0.964672, 0.647194, 1.016419, 1.971182, 0.416231,
+            -0.894374, -2.046348, -0.337298, -0.241240, -0.625407, -1.261893, 0.645567, 0.824889,
+        ];
+        let (var, es) = cornish_fisher(&n12, 0.95).unwrap();
+        assert!((var - 2.558_954_501_674_995_3).abs() < 1e-9);
+        assert!((es - 3.386_991_818_261_694_9).abs() < 1e-9);
+        let (var, es) = cornish_fisher(&n16, 0.95).unwrap();
+        assert!((var - 1.718_710_741_718_578_7).abs() < 1e-9);
+        assert!((es - 2.122_569_442_868_955_2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cf_rejects_a_curve_that_turns_over_before_the_quantile() {
+        // Skew 1.75 with excess kurtosis 2.75 bends the curve back on itself
+        // between the median and the 95% quantile, so there is no quantile to
+        // report at that confidence.
+        let x = [
+            -0.218865, 0.334945, 1.574843, -0.676603, -1.357144, 0.154185, 2.005492, 0.861165,
+            0.227959, 0.466278, -0.927044, 2.199942, 5.189079, 0.590511, -1.054319, -0.081799,
+            0.196597, 1.392844, 0.738373, 7.024627,
+        ];
+        assert!(cornish_fisher(&x, 0.95)
             .unwrap_err()
             .contains("Non-monotonic"));
     }
