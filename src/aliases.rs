@@ -147,8 +147,8 @@ pub fn pgq_drawdown_stats(
 #[pg_extern]
 #[allow(clippy::type_complexity)]
 pub fn pgq_portfolio_var_es(
-    weights: Vec<f64>,
-    cov_matrix: Vec<f64>,
+    weights: Option<Vec<f64>>,
+    cov_matrix: Option<Vec<f64>>,
     confidence: default!(f64, 0.95),
     mean_returns: default!(Option<Vec<f64>>, "NULL"),
 ) -> TableIterator<
