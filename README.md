@@ -48,6 +48,7 @@ pgQuant is a PostgreSQL extension written in Rust with `pgrx` that brings quanti
 - Unconstrained and long-only constrained mean-variance optimization (`pgquant_mv_optimize_unconstrained`, `pgquant_mv_optimize_constrained`).
 - Black-Litterman posterior returns and covariance, with Idzorek view confidences (`pgquant_black_litterman`, `pgquant_bl_idzorek_omega`).
 - Risk parity and hierarchical risk parity (`pgquant_risk_parity_optimize`, `pgquant_hrp_optimize`).
+- Generalized risk budgeting (`pgquant_risk_budget_optimize`).
 - Risk decomposition into marginal and component contributions (`pgquant_risk_decomposition`).
 
 **Derivatives** ([docs/derivatives.md](docs/derivatives.md))

@@ -176,3 +176,88 @@ Both mean-variance functions reject an empty `returns` array, a covariance array
 `pgquant_black_litterman` expects `P` to be `K * N`, `Q` to be `K` and `Omega` to be `K * K`, all consistent with the number of views.
 
 `pgquant_mv_optimize_unconstrained`, `pgquant_mv_optimize_constrained`, `pgquant_risk_parity_optimize`, `pgquant_hrp_optimize`, `pgquant_portfolio_var_es` and `pgquant_risk_decomposition` reject an asymmetric covariance matrix with `Covariance matrix must be symmetric.`, and `pgquant_black_litterman` applies the same test to its covariance and to `Omega`, reporting `Omega matrix must be symmetric.`. The test is relative: each pair of mirrored entries may differ by at most `1e-8` times the geometric mean of the two corresponding variances, so rounding is tolerated and a matrix assembled from one triangle of a correlation table, or from a source that rounds each cell independently, is refused.
+
+## Generalized risk budgeting
+
+Risk budgeting extends equal-risk-contribution portfolios by allowing
+different target risk contributions for individual assets.
+
+### Functions
+
+- `pgquant_risk_budget_optimize(cov_matrix FLOAT8[], risk_budgets FLOAT8[])`
+- `pgq_risk_budget_optimize(cov_matrix FLOAT8[], risk_budgets FLOAT8[])`
+
+Both functions return a `FLOAT8[]` containing positive portfolio weights
+in the input asset order.
+
+### Example
+
+~~~sql
+SELECT pgquant_risk_budget_optimize(
+    cov_matrix => ARRAY[4.0, 0.0, 0.0, 1.0]::float8[],
+    risk_budgets => ARRAY[0.9, 0.1]::float8[]
+);
+~~~
+
+The resulting weights are approximately 0.6 and 0.4. The assets
+contribute 90% and 10% of total portfolio variance, respectively.
+
+### Mathematical formulation
+
+For covariance matrix $\Sigma$, positive target budgets $b_i$,
+and normalized portfolio weights $w$, the desired condition is
+
+$$
+\frac{w_i(\Sigma w)_i}{w^\top \Sigma w}=b_i.
+$$
+
+The optimizer solves the strictly convex problem
+
+$$
+\min_{x>0}\left(
+\frac{1}{2}x^\top\Sigma x-\sum_i b_i\log x_i
+\right)
+$$
+
+and normalizes the resulting solution to unit total weight.
+
+The implementation uses correlation-space scaling, cyclical coordinate
+descent with radial normalization, and a preconditioned Newton fallback
+with backtracking line search.
+
+### Input requirements
+
+- Supply a flattened row-major covariance matrix.
+- Its length must equal the square of the number of risk budgets.
+- Covariance entries must be finite, with strictly positive diagonals.
+- The normalized, symmetrized matrix must pass a positive definite
+  Cholesky factorization.
+- Risk budgets must be finite, strictly positive, and sum to one
+  within an absolute tolerance of `1e-12`.
+- Paired covariance entries must agree within a correlation-scaled
+  absolute tolerance of `1e-8`.
+- NULL array arguments return NULL. NULL elements raise errors.
+
+### Accuracy and numerical limitations
+
+Returned weights are independently checked against the original
+covariance matrix using compensated arithmetic and fused multiply-add.
+
+The maximum accepted relative risk-budget error is `1e-8`.
+Weights must remain strictly positive and sum to one within `1e-12`.
+
+Highly ill-conditioned covariance matrices or extremely unequal
+risk budgets may not admit sufficiently accurate representable
+floating-point solutions.
+
+Unsupported numerical ranges and failure to certify the result
+raise errors rather than returning inaccurate weights.
+
+The solver performs at most 32 coordinate-descent sweeps followed
+by at most 80 Newton update iterations.
+
+Dense matrix storage requires quadratic memory. Cholesky
+factorization can require cubic time in the number of assets.
+
+The existing `pgquant_risk_parity_optimize` function remains
+unchanged and is available for portfolios with equal risk budgets.
