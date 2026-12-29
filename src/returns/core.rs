@@ -351,6 +351,13 @@ fn compute_portfolio_returns<D: Ord + Copy + std::fmt::Display>(
         .filter(|(_, prices)| prices.len() == symbol_weights.len())
         .collect();
 
+    if aligned_prices.len() < 2 {
+        return Err(format!(
+            "pgquant_portfolio_returns: Need at least 2 dates shared by all symbols (found {})",
+            aligned_prices.len()
+        ));
+    }
+
     let mut results = Vec::new();
     let mut growth_of_one = 1.0;
 
@@ -525,6 +532,40 @@ mod unit_tests {
         assert_eq!(rows.len(), 1);
         assert!((rows[0].1 - 0.175).abs() < 1e-12);
         assert!((rows[0].2 - 1.175).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_portfolio_no_shared_dates() {
+        let prices = vec![
+            ("A".to_string(), 1, 100.0),
+            ("A".to_string(), 2, 110.0),
+            ("B".to_string(), 3, 200.0),
+            ("B".to_string(), 4, 210.0),
+        ];
+
+        let err = compute_portfolio_returns(prices, &[0.5, 0.5]).unwrap_err();
+
+        assert_eq!(
+            err,
+            "pgquant_portfolio_returns: Need at least 2 dates shared by all symbols (found 0)"
+        );
+    }
+
+    #[test]
+    fn test_portfolio_one_shared_date() {
+        let prices = vec![
+            ("A".to_string(), 1, 100.0),
+            ("A".to_string(), 2, 110.0),
+            ("B".to_string(), 2, 200.0),
+            ("B".to_string(), 3, 210.0),
+        ];
+
+        let err = compute_portfolio_returns(prices, &[0.5, 0.5]).unwrap_err();
+
+        assert_eq!(
+            err,
+            "pgquant_portfolio_returns: Need at least 2 dates shared by all symbols (found 1)"
+        );
     }
 
     #[test]
@@ -804,6 +845,36 @@ mod tests {
             assert_eq!(p.0, s.1);
             assert_eq!(p.1, s.2);
         }
+    }
+
+    #[pg_test(
+        error = "pgquant_portfolio_returns: Need at least 2 dates shared by all symbols (found 0)"
+    )]
+    fn test_pgquant_portfolio_no_shared_dates() {
+        let _ = pgquant_portfolio_returns(
+            "SELECT * FROM (VALUES
+                ('A'::text, DATE '2026-01-01', 100.0::float8),
+                ('A', DATE '2026-01-02', 110.0),
+                ('B', DATE '2026-01-03', 200.0),
+                ('B', DATE '2026-01-04', 210.0)
+            ) AS prices(symbol, date, price)",
+            vec![0.5, 0.5],
+        );
+    }
+
+    #[pg_test(
+        error = "pgquant_portfolio_returns: Need at least 2 dates shared by all symbols (found 1)"
+    )]
+    fn test_pgquant_portfolio_one_shared_date() {
+        let _ = pgquant_portfolio_returns(
+            "SELECT * FROM (VALUES
+                ('A'::text, DATE '2026-01-01', 100.0::float8),
+                ('A', DATE '2026-01-02', 110.0),
+                ('B', DATE '2026-01-02', 200.0),
+                ('B', DATE '2026-01-03', 210.0)
+            ) AS prices(symbol, date, price)",
+            vec![0.5, 0.5],
+        );
     }
 
     #[pg_test(error = "Weights array cannot be empty")]
