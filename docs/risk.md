@@ -130,7 +130,7 @@ The Gaussian VaR and ES of a portfolio, straight from its weights and a covarian
   ```
   This gives a volatility of about `0.190`, a VaR of `0.312` and an ES of `0.391`.
 
-  The weights don't have to sum to `1`, unlike in `pgquant_risk_decomposition`, so long-short books work. Positions in currency work too, and then all four columns are in currency. The horizon is that of the covariance matrix: daily covariances give a one-day VaR. A matrix that is asymmetric beyond rounding, or a portfolio variance that is not positive, raises an error.
+  The weights don't have to sum to `1`, unlike in `pgquant_risk_decomposition`, so long-short books work. Positions in currency work too, and then all four columns are in currency. The horizon is that of the covariance matrix: daily covariances give a one-day VaR. A `NULL` weights array or a `NULL` covariance matrix raises an error naming the argument, as does a matrix that is asymmetric beyond rounding or a portfolio variance that is not positive.
 
 ### `pgquant_var_t(mean DOUBLE PRECISION, stddev DOUBLE PRECISION, dof DOUBLE PRECISION, confidence DOUBLE PRECISION)`
 Computes the Student-t Value at Risk using the inverse cumulative distribution function.

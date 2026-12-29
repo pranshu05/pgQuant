@@ -108,8 +108,8 @@ pub fn compute_portfolio_var_es(
 #[pg_extern]
 #[allow(clippy::type_complexity)]
 pub fn pgquant_portfolio_var_es(
-    weights: Vec<f64>,
-    cov_matrix: Vec<f64>,
+    weights: Option<Vec<f64>>,
+    cov_matrix: Option<Vec<f64>>,
     confidence: default!(f64, 0.95),
     mean_returns: default!(Option<Vec<f64>>, "NULL"),
 ) -> TableIterator<
@@ -121,6 +121,9 @@ pub fn pgquant_portfolio_var_es(
         name!(es, f64),
     ),
 > {
+    let weights = weights.unwrap_or_else(|| pgrx::error!("Weights array cannot be NULL."));
+    let cov_matrix =
+        cov_matrix.unwrap_or_else(|| pgrx::error!("Covariance matrix cannot be NULL."));
     let risk = compute_portfolio_var_es(&weights, &cov_matrix, confidence, mean_returns.as_deref())
         .unwrap_or_else(|e| pgrx::error!("{}", e));
     TableIterator::once((risk.mean, risk.volatility, risk.var, risk.es))
@@ -240,6 +243,37 @@ mod tests {
 
     #[pg_test(error = "Covariance matrix length must be N^2 (4), got 3.")]
     fn test_pg_portfolio_var_es_dimension_error() {
-        let _ = pgquant_portfolio_var_es(vec![0.6, 0.4], vec![0.04, 0.015, 0.09], 0.95, None);
+        let _ = pgquant_portfolio_var_es(
+            Some(vec![0.6, 0.4]),
+            Some(vec![0.04, 0.015, 0.09]),
+            0.95,
+            None,
+        );
+    }
+
+    #[pg_test(error = "Weights array cannot be NULL.")]
+    fn test_pg_portfolio_var_es_null_weights() {
+        let _ = pgquant_portfolio_var_es(None, Some(vec![0.04]), 0.95, None);
+    }
+
+    #[pg_test(error = "Covariance matrix cannot be NULL.")]
+    fn test_pg_portfolio_var_es_null_covariance() {
+        let _ = pgquant_portfolio_var_es(Some(vec![1.0]), None, 0.95, None);
+    }
+
+    #[pg_test(error = "Weights array cannot be NULL.")]
+    fn test_pg_portfolio_var_es_null_weights_through_sql() {
+        let _ = Spi::get_one::<bool>(
+            "SELECT count(*) > 0
+             FROM pgquant_portfolio_var_es(NULL::float8[], ARRAY[0.04]::float8[], 0.95)",
+        );
+    }
+
+    #[pg_test(error = "Covariance matrix cannot be NULL.")]
+    fn test_pg_portfolio_var_es_null_covariance_through_sql() {
+        let _ = Spi::get_one::<bool>(
+            "SELECT count(*) > 0
+             FROM pgquant_portfolio_var_es(ARRAY[1.0]::float8[], NULL::float8[], 0.95)",
+        );
     }
 }

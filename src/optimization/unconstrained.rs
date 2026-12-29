@@ -54,16 +54,15 @@ pub fn pgquant_mv_optimize_unconstrained(
     }
 
     // We want to solve: cov * w_unscaled = excess_returns
-    // Try Cholesky first, fallback to pseudo-inverse if not positive definite
-    let w_unscaled = match cov.clone().cholesky() {
-        Some(chol) => chol.solve(&excess_returns),
-        None => {
-            let pinv = cov.pseudo_inverse(1e-9).unwrap_or_else(|_| {
-                pgrx::error!("Failed to compute pseudo-inverse of covariance matrix.")
-            });
-            pinv * excess_returns
-        }
-    };
+    // The pseudo-inverse is the documented answer and the only one that stays
+    // finite when the covariance is singular. A Cholesky solve is faster but
+    // silently wrong there: on a rank-deficient matrix whose last pivot rounds
+    // to a tiny positive number it returns weights of order 1/pivot, which is
+    // where the ~1e16 weights came from.
+    let pinv = cov
+        .pseudo_inverse(1e-9)
+        .unwrap_or_else(|_| pgrx::error!("Failed to compute pseudo-inverse of covariance matrix."));
+    let w_unscaled = pinv * excess_returns;
 
     let mut w = w_unscaled;
     for i in 0..n {
@@ -99,5 +98,28 @@ mod tests {
 
         assert!((w[0] - 0.7894736842105263).abs() < 1e-6);
         assert!((w[1] - 0.8421052631578947).abs() < 1e-6);
+    }
+
+    #[pg_test]
+    fn test_unconstrained_singular_covariance_uses_pseudo_inverse() {
+        // Covariance of rank 2 in three assets, built as A A^T so the rounding
+        // leaves a positive pivot at the level of 1e-9. Cholesky accepts it and
+        // returns weights of order 1e15; the pseudo-inverse is the answer the
+        // docs promise.
+        let cov = vec![
+            0.05000000000000001,
+            0.05,
+            0.06000000000000001,
+            0.05,
+            0.09999999999999999,
+            0.08,
+            0.06000000000000001,
+            0.08,
+            0.08000000000000002,
+        ];
+        let w = pgquant_mv_optimize_unconstrained(vec![0.10, 0.20, 0.15], cov, 0.0, 1.0).unwrap();
+        assert!((w[0] + 0.4493827160493853).abs() < 1e-6);
+        assert!((w[1] - 1.886419753086423).abs() < 1e-6);
+        assert!((w[2] - 0.39506172839506).abs() < 1e-6);
     }
 }
