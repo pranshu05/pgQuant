@@ -85,6 +85,7 @@ Computes weighted portfolio returns and an equity curve starting from 1.0.
 
 - Weights correspond to distinct symbols in alphabetical order.
 - Prices are first aligned to dates shared by every symbol.
+- All symbols must share at least two dates. Fewer than two shared dates raise an error reporting the number found.
 - Simple returns are computed between consecutive aligned dates.
 - Portfolio returns are the weighted sum of simple returns.
 - Growth compounds as `growth_of_one * (1 + portfolio_return)`.
