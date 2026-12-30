@@ -769,6 +769,15 @@ pub fn pgq_risk_parity_optimize(cov_matrix: Vec<f64>) -> Result<Vec<f64>, pgrx::
     crate::optimization::risk_parity::pgquant_risk_parity_optimize(cov_matrix)
 }
 
+/// `pgq_` alias for [`crate::optimization::mdp_sql::pgquant_mdp_optimize`].
+#[pg_extern(strict)]
+pub fn pgq_mdp_optimize(
+    cov_matrix: pgrx::Array<'_, f64>,
+) -> Result<TableIterator<'static, (name!(asset_index, i32), name!(weight, f64))>, pgrx::spi::Error>
+{
+    crate::optimization::mdp_sql::pgquant_mdp_optimize(cov_matrix)
+}
+
 /// `pgq_` alias for [`crate::optimization::risk_budget_sql::pgquant_risk_budget_optimize`].
 #[pg_extern(strict)]
 pub fn pgq_risk_budget_optimize(

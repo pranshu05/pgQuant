@@ -145,6 +145,125 @@ Average linkage uses a nearest-neighbor chain and stores `N * (N - 1) / 2` dista
   ```
   Unlike risk parity, HRP never inverts the covariance matrix, which is why it stays usable when the matrix is nearly singular.
 
+## Maximum diversification
+
+Maximum diversification uses a covariance matrix to maximize
+the diversification ratio rather than equalize risk contributions.
+
+### `pgquant_mdp_optimize(cov_matrix DOUBLE PRECISION[])`
+
+Alias: `pgq_mdp_optimize(cov_matrix DOUBLE PRECISION[])`.
+
+- **Arguments:** flattened, row-major covariance matrix.
+- **Returns:** `TABLE(asset_index INTEGER, weight DOUBLE PRECISION)`.
+- Asset indices are one-based.
+- Weights are non-negative and normalized to sum to one.
+
+### Example
+
+```sql
+SELECT *
+FROM pgquant_mdp_optimize(
+    ARRAY[
+        0.04, 0.006, 0.002,
+        0.006, 0.09, 0.009,
+        0.002, 0.009, 0.01
+    ]::float8[]
+)
+ORDER BY asset_index;
+```
+
+### Mathematical formulation
+
+Let `Sigma` denote the covariance matrix and
+`sigma_i = sqrt(Sigma_ii)` the volatility of asset `i`.
+
+The diversification ratio is
+
+`DR(w) = (w^T sigma) / sqrt(w^T Sigma w)`.
+
+By scale invariance, the equivalent optimization is
+
+`minimize x^T Sigma x`
+
+subject to `x^T sigma = 1` and `x_i >= 0`.
+
+Using `z_i = sigma_i * x_i` gives the simplex problem
+
+`minimize z^T C z`
+
+where `C_ij = Sigma_ij / (sigma_i * sigma_j)`,
+`sum(z_i) = 1` and `z_i >= 0`.
+
+Portfolio weights are recovered as
+
+`w_i = (z_i / sigma_i) / sum_j(z_j / sigma_j)`.
+
+For diagonal covariance matrices, the solution reduces
+to inverse-volatility weighting.
+
+```sql
+SELECT *
+FROM pgquant_mdp_optimize(
+    ARRAY[0.04, 0, 0, 0.01]::float8[]
+)
+ORDER BY asset_index;
+```
+
+The expected weights are approximately
+`0.3333333333` and `0.6666666667`.
+
+### Numerical method and accuracy
+
+The implementation combines quadratic programming,
+active-set refinement and projected-gradient recovery.
+
+Candidate solutions are independently checked rather
+than accepted solely on solver termination status.
+
+The numerical acceptance criteria include a projected-step
+weight-change tolerance of `1e-10` and a relative objective
+optimality tolerance of `1e-8`.
+
+Projected-gradient recovery checks successive portfolio
+weight changes and uses a bounded iteration count.
+
+Unverified solutions raise an error.
+
+### Input validation and limitations
+
+- Empty or non-square arrays raise errors.
+- Nonfinite entries and NULL elements are rejected.
+- A NULL array argument produces no rows.
+- Diagonal entries must be strictly positive.
+- Symmetry uses the shared covariance validation helper.
+  Accepted rounding differences are symmetrized.
+- Materially indefinite matrices are rejected using
+  a numerical spectral tolerance.
+- A single valid asset receives weight `1.0`.
+- Numerically singular matrices are supported when
+  a finite optimum can be verified.
+- Singular problems may have multiple optimal portfolios.
+- Detected zero-risk portfolios in the normalized covariance
+  raise an error because the diversification ratio has no
+  finite maximum at working precision.
+- Near-perfect negative correlations receive additional
+  determinant-based validation using exact integer significand
+  products. Unresolvable positive risk produces an explicit
+  numerical precision error.
+- Extremely ill-conditioned inputs may raise an error
+  when double-precision accuracy cannot be established.
+
+The optimizer maximizes diversification for the supplied
+covariance estimate, not guaranteed future diversification
+or investment returns.
+
+### Reference
+
+Choueifaty, Y., and Coignard, Y. (2008).
+[Toward Maximum Diversification](https://doi.org/10.3905/JPM.2008.35.1.40).
+*The Journal of Portfolio Management*, 35(1), 40-51.
+
 ## Risk decomposition
 
 Once you have weights, this tells you where the risk actually comes from.
