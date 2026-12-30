@@ -218,10 +218,11 @@ pub fn pgquant_rolling_vol(
 
     let mut timeseries = fetch_timeseries(query)?;
 
-    crate::spi_helpers::validate_unique_symbol_dates(
+    if let Some((symbol, date)) = crate::spi_helpers::find_duplicate_symbol_date(
         timeseries.iter().map(|row| (row.0.as_str(), &row.1)),
-        "pgquant_rolling_vol",
-    );
+    ) {
+        pgrx::error!("duplicate symbol/date pair for {} on {}", symbol, date);
+    }
 
     // Sort by symbol and date
     timeseries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -234,7 +235,7 @@ pub fn pgquant_rolling_vol(
         pgrx::check_for_interrupts!();
 
         if !val.is_finite() {
-            pgrx::error!("pgquant_rolling_vol: Returns must contain only finite values.");
+            pgrx::error!("Returns must contain only finite values.");
         }
 
         if sym != current_symbol {
@@ -254,7 +255,7 @@ pub fn pgquant_rolling_vol(
 #[pg_schema]
 mod tests {
 
-    #[pg_test(error = "pgquant_rolling_vol: duplicate symbol/date pair for A on 2026-01-01")]
+    #[pg_test(error = "duplicate symbol/date pair for A on 2026-01-01")]
     fn test_pgquant_rolling_vol_rejects_duplicate_symbol_date() {
         let query = "SELECT s::text, DATE '2026-01-01' + i, r::float8
             FROM (VALUES
@@ -268,6 +269,19 @@ mod tests {
             ORDER BY ord";
 
         let _ = super::pgquant_rolling_vol(query, 3).unwrap();
+    }
+
+    #[pg_test(error = "duplicate symbol/date pair for A on 2026-01-01")]
+    fn test_pgq_rolling_vol_rejects_duplicate_symbol_date() {
+        Spi::run(
+            "SELECT * FROM pgq_rolling_vol($$
+                SELECT * FROM (VALUES
+                    ('A'::text, DATE '2026-01-01', 0.01::float8),
+                    ('A'::text, DATE '2026-01-01', 0.02::float8)
+                ) AS t(symbol, date, ret)
+            $$, 2);",
+        )
+        .unwrap();
     }
 
     use pgrx::prelude::*;
@@ -366,7 +380,7 @@ mod tests {
         .unwrap();
     }
 
-    #[pg_test(error = "pgquant_rolling_vol: Returns must contain only finite values.")]
+    #[pg_test(error = "Returns must contain only finite values.")]
     fn test_rolling_vol_nan_return() {
         Spi::run(
             "SELECT * FROM pgquant_rolling_vol($$
@@ -380,7 +394,7 @@ mod tests {
         .unwrap();
     }
 
-    #[pg_test(error = "pgquant_rolling_vol: Returns must contain only finite values.")]
+    #[pg_test(error = "Returns must contain only finite values.")]
     fn test_rolling_vol_positive_infinite_return() {
         Spi::run(
             "SELECT * FROM pgquant_rolling_vol($$
@@ -394,7 +408,7 @@ mod tests {
         .unwrap();
     }
 
-    #[pg_test(error = "pgquant_rolling_vol: Returns must contain only finite values.")]
+    #[pg_test(error = "Returns must contain only finite values.")]
     fn test_rolling_vol_negative_infinite_return() {
         Spi::run(
             "SELECT * FROM pgquant_rolling_vol($$

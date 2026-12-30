@@ -24,7 +24,7 @@ pub fn pgquant_ewma_vol(returns: Vec<f64>, lambda: f64) -> Vec<f64> {
     }
 
     if returns.iter().any(|r| !r.is_finite()) {
-        pgrx::error!("pgquant_ewma_vol: Returns must contain only finite values.");
+        pgrx::error!("Returns must contain only finite values.");
     }
 
     // Seed with the first squared return to avoid look-ahead bias.
@@ -55,7 +55,7 @@ pub fn pgquant_ewma_lambda_mle(returns: Vec<f64>) -> f64 {
         pgrx::error!("Need at least 3 observations for lambda estimation");
     }
     if returns.iter().any(|r| !r.is_finite()) {
-        pgrx::error!("pgquant_ewma_lambda_mle: Returns must contain only finite values.");
+        pgrx::error!("Returns must contain only finite values.");
     }
 
     // Use the same initial variance as pgquant_ewma_vol.
@@ -85,6 +85,12 @@ pub fn pgquant_ewma_lambda_mle(returns: Vec<f64>) -> f64 {
 mod tests {
     use super::*;
 
+    #[pg_test(error = "Returns must contain only finite values.")]
+    fn test_pgq_ewma_vol_nan_return() {
+        Spi::run("SELECT pgq_ewma_vol(ARRAY[0.01, 'NaN'::float8, 0.03]::float8[], 0.94::float8)")
+            .unwrap();
+    }
+
     #[pg_test]
     fn test_ewma_forecast_timing() {
         let returns = vec![0.01_f64, -0.02, 0.03, -0.04];
@@ -103,7 +109,7 @@ mod tests {
             );
         }
     }
-    #[pg_test(error = "pgquant_ewma_lambda_mle: Returns must contain only finite values.")]
+    #[pg_test(error = "Returns must contain only finite values.")]
     fn test_ewma_lambda_mle_nan_return() {
         pgquant_ewma_lambda_mle(vec![0.01, f64::NAN, 0.03]);
     }
@@ -122,17 +128,17 @@ mod tests {
         pgquant_ewma_vol(vec![0.01, 0.02, 0.03], f64::NEG_INFINITY);
     }
 
-    #[pg_test(error = "pgquant_ewma_vol: Returns must contain only finite values.")]
+    #[pg_test(error = "Returns must contain only finite values.")]
     fn test_ewma_vol_nan_return() {
         pgquant_ewma_vol(vec![0.01, f64::NAN, 0.03], 0.94);
     }
 
-    #[pg_test(error = "pgquant_ewma_vol: Returns must contain only finite values.")]
+    #[pg_test(error = "Returns must contain only finite values.")]
     fn test_ewma_vol_positive_infinite_return() {
         pgquant_ewma_vol(vec![0.01, f64::INFINITY, 0.03], 0.94);
     }
 
-    #[pg_test(error = "pgquant_ewma_vol: Returns must contain only finite values.")]
+    #[pg_test(error = "Returns must contain only finite values.")]
     fn test_ewma_vol_negative_infinite_return() {
         pgquant_ewma_vol(vec![0.01, f64::NEG_INFINITY, 0.03], 0.94);
     }
