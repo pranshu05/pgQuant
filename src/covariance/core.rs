@@ -33,10 +33,18 @@ pub(crate) fn fetch_and_align_returns_with_validation(
 ) -> DatedCovInternalResult {
     let data = crate::spi_helpers::fetch_timeseries(query)?;
 
-    crate::spi_helpers::validate_unique_symbol_dates(
-        data.iter().map(|row| (row.0.as_str(), &row.1)),
-        function_name,
-    );
+    if function_name.is_empty() {
+        if let Some((symbol, date)) = crate::spi_helpers::find_duplicate_symbol_date(
+            data.iter().map(|row| (row.0.as_str(), &row.1)),
+        ) {
+            pgrx::error!("duplicate symbol/date pair for {} on {}", symbol, date);
+        }
+    } else {
+        crate::spi_helpers::validate_unique_symbol_dates(
+            data.iter().map(|row| (row.0.as_str(), &row.1)),
+            function_name,
+        );
+    }
     if data.is_empty() {
         return Ok(None);
     }
@@ -48,7 +56,11 @@ pub(crate) fn fetch_and_align_returns_with_validation(
         pgrx::check_for_interrupts!();
 
         if !val.is_finite() {
-            pgrx::error!("{}: Returns must contain only finite values", function_name);
+            if function_name.is_empty() {
+                pgrx::error!("Returns must contain only finite values");
+            } else {
+                pgrx::error!("{}: Returns must contain only finite values", function_name);
+            }
         }
 
         symbols_set.insert(sym.clone());
