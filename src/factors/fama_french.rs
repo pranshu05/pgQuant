@@ -144,10 +144,11 @@ pub fn pgquant_construct_smb(
 > {
     let data = crate::spi_helpers::fetch_factor_panel(query)?;
 
-    crate::spi_helpers::validate_unique_symbol_dates(
+    if let Some((symbol, date)) = crate::spi_helpers::find_duplicate_symbol_date(
         data.iter().map(|row| (row.0.as_str(), &row.1)),
-        "pgquant_construct_smb",
-    );
+    ) {
+        pgrx::error!("duplicate symbol/date pair for {} on {}", symbol, date);
+    }
 
     let factors = calculate_daily_factor_returns(&data, "btm_bucket");
 
@@ -168,10 +169,11 @@ pub fn pgquant_construct_hml(
 > {
     let data = crate::spi_helpers::fetch_factor_panel(query)?;
 
-    crate::spi_helpers::validate_unique_symbol_dates(
+    if let Some((symbol, date)) = crate::spi_helpers::find_duplicate_symbol_date(
         data.iter().map(|row| (row.0.as_str(), &row.1)),
-        "pgquant_construct_hml",
-    );
+    ) {
+        pgrx::error!("duplicate symbol/date pair for {} on {}", symbol, date);
+    }
 
     let factors = calculate_daily_factor_returns(&data, "btm_bucket");
 
@@ -200,10 +202,11 @@ pub fn pgquant_construct_ff_factors(
 > {
     let data = crate::spi_helpers::fetch_factor_panel(query)?;
 
-    crate::spi_helpers::validate_unique_symbol_dates(
+    if let Some((symbol, date)) = crate::spi_helpers::find_duplicate_symbol_date(
         data.iter().map(|row| (row.0.as_str(), &row.1)),
-        "pgquant_construct_ff_factors",
-    );
+    ) {
+        pgrx::error!("duplicate symbol/date pair for {} on {}", symbol, date);
+    }
 
     let factors = calculate_daily_factor_returns(&data, "btm_bucket");
 
@@ -227,10 +230,11 @@ pub fn pgquant_construct_wml(
 > {
     let data = crate::spi_helpers::fetch_factor_panel(query)?;
 
-    crate::spi_helpers::validate_unique_symbol_dates(
+    if let Some((symbol, date)) = crate::spi_helpers::find_duplicate_symbol_date(
         data.iter().map(|row| (row.0.as_str(), &row.1)),
-        "pgquant_construct_wml",
-    );
+    ) {
+        pgrx::error!("duplicate symbol/date pair for {} on {}", symbol, date);
+    }
 
     let factors = calculate_daily_factor_returns(&data, "mom_bucket");
 
@@ -268,7 +272,7 @@ mod unit_tests {
 #[pg_schema]
 mod tests {
 
-    #[pg_test(error = "pgquant_construct_smb: duplicate symbol/date pair for A on 2026-01-01")]
+    #[pg_test(error = "duplicate symbol/date pair for A on 2026-01-01")]
     fn test_pgquant_construct_smb_rejects_duplicate_symbol_date() {
         let query = "SELECT s::text, DATE '2026-01-01',
                 r::float8, sz::int, btm::int, w::float8
@@ -286,7 +290,7 @@ mod tests {
         let _ = super::pgquant_construct_smb(query).unwrap();
     }
 
-    #[pg_test(error = "pgquant_construct_hml: duplicate symbol/date pair for A on 2026-01-01")]
+    #[pg_test(error = "duplicate symbol/date pair for A on 2026-01-01")]
     fn test_pgquant_construct_hml_rejects_duplicate_symbol_date() {
         let query = "SELECT s::text, DATE '2026-01-01',
                 r::float8, sz::int, btm::int, w::float8
@@ -304,9 +308,7 @@ mod tests {
         let _ = super::pgquant_construct_hml(query).unwrap();
     }
 
-    #[pg_test(
-        error = "pgquant_construct_ff_factors: duplicate symbol/date pair for A on 2026-01-01"
-    )]
+    #[pg_test(error = "duplicate symbol/date pair for A on 2026-01-01")]
     fn test_pgquant_construct_ff_factors_rejects_duplicate_symbol_date() {
         let query = "SELECT s::text, DATE '2026-01-01',
                 r::float8, sz::int, btm::int, w::float8
@@ -324,7 +326,7 @@ mod tests {
         let _ = super::pgquant_construct_ff_factors(query).unwrap();
     }
 
-    #[pg_test(error = "pgquant_construct_wml: duplicate symbol/date pair for A on 2026-01-01")]
+    #[pg_test(error = "duplicate symbol/date pair for A on 2026-01-01")]
     fn test_pgquant_construct_wml_rejects_duplicate_symbol_date() {
         let query = "SELECT s::text, DATE '2026-01-01',
                 r::float8, sz::int, btm::int, w::float8
