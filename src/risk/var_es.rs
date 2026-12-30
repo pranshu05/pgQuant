@@ -68,8 +68,16 @@ fn cornish_fisher(returns: &[f64], confidence: f64) -> Result<(f64, f64), &'stat
     let tail = normal.pdf(z) / (1.0 - confidence) * (a * (z * z + 2.0) + b * z + c);
     let var = -mean - stddev * q;
     let es = -mean + stddev * tail;
-    if min_derivative < 0.0 || !(es >= var) {
-        return Err("Non-monotonic Cornish-Fisher quantile for this skewness and excess kurtosis");
+    if min_derivative < 0.0 {
+        return Err(
+        "Cornish-Fisher curve is not monotone between the median and the requested quantile for this skewness and excess kurtosis"
+    );
+    }
+
+    if !(es >= var) {
+        return Err(
+        "Cornish-Fisher expected shortfall falls below its VaR for this skewness and excess kurtosis; the curve is not a quantile over the tail the ES integrates"
+    );
     }
     Ok((var, es))
 }
@@ -579,9 +587,10 @@ mod unit_tests {
         assert!(cornish_fisher(&[0., 1., 2., f64::NAN], 0.95).is_err());
         assert!(cornish_fisher(&[0.; 3], 0.95).is_err());
         assert!(cornish_fisher(&[-1., 1., 0., 0., 0., 0.], 1.).is_err());
-        assert!(cornish_fisher(&[-1., 1., -1., 1.], 0.99)
-            .unwrap_err()
-            .contains("Non-monotonic"));
+        assert_eq!(
+            cornish_fisher(&[-1., 1., -1., 1.], 0.99).unwrap_err(),
+            "Cornish-Fisher curve is not monotone between the median and the requested quantile for this skewness and excess kurtosis"
+        );
     }
 
     #[test]
@@ -618,6 +627,19 @@ mod unit_tests {
     }
 
     #[test]
+    fn cf_rejects_expected_shortfall_below_var() {
+        let returns = [
+            -0.7878, -1.4897, 0.7260, 0.6308, 0.4556, -0.5748, 1.1377, 3.3335, 0.1001, 0.4642,
+            -0.8655, -0.8570, 1.6702, 2.1790, -0.3089, -0.7133, -0.9774, -0.6712, -0.0173, -1.3043,
+        ];
+
+        assert_eq!(
+            cornish_fisher(&returns, 0.95).unwrap_err(),
+            "Cornish-Fisher expected shortfall falls below its VaR for this skewness and excess kurtosis; the curve is not a quantile over the tail the ES integrates"
+        );
+    }
+
+    #[test]
     fn cf_rejects_a_curve_that_turns_over_before_the_quantile() {
         // Skew 1.75 with excess kurtosis 2.75 bends the curve back on itself
         // between the median and the 95% quantile, so there is no quantile to
@@ -627,9 +649,10 @@ mod unit_tests {
             0.227959, 0.466278, -0.927044, 2.199942, 5.189079, 0.590511, -1.054319, -0.081799,
             0.196597, 1.392844, 0.738373, 7.024627,
         ];
-        assert!(cornish_fisher(&x, 0.95)
-            .unwrap_err()
-            .contains("Non-monotonic"));
+        assert_eq!(
+            cornish_fisher(&x, 0.95).unwrap_err(),
+            "Cornish-Fisher curve is not monotone between the median and the requested quantile for this skewness and excess kurtosis"
+        );
     }
 
     #[test]
@@ -881,6 +904,24 @@ mod tests {
     #[pg_test(error = "Returns array cannot contain NaN or infinite values")]
     fn test_pg_fhs_nonfinite_returns() {
         pgquant_es_fhs(vec![0.01, f64::NAN], 0.95, 0.94);
+    }
+
+    #[pg_test(
+        error = "Cornish-Fisher expected shortfall falls below its VaR for this skewness and excess kurtosis; the curve is not a quantile over the tail the ES integrates"
+    )]
+    fn test_pg_cf_expected_shortfall_below_var() {
+        Spi::get_one::<f64>(
+            "SELECT pgquant_es_cf(
+                ARRAY[
+                    -0.7878, -1.4897, 0.7260, 0.6308, 0.4556,
+                    -0.5748, 1.1377, 3.3335, 0.1001, 0.4642,
+                    -0.8655, -0.8570, 1.6702, 2.1790, -0.3089,
+                    -0.7133, -0.9774, -0.6712, -0.0173, -1.3043
+                ]::double precision[],
+                0.95
+            )",
+        )
+        .unwrap();
     }
 
     #[pg_test]
