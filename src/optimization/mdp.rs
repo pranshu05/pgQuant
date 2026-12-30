@@ -889,20 +889,30 @@ mod unit_tests {
 
         assert_feasible(&weights);
 
+        // Closed form: z is proportional to C^-1 1 on the simplex and
+        // w_i is proportional to z_i / sigma_i, so the optimum is
+        // (11, 6, 18) / 35.
+        for (weight, expected) in weights.iter().zip([11.0 / 35.0, 6.0 / 35.0, 18.0 / 35.0]) {
+            assert!(
+                (weight - expected).abs() <= 1e-7,
+                "weight={weight}, expected={expected}"
+            );
+        }
+
         let optimum = diversification_ratio(&cov, &weights);
 
-        assert!(optimum.is_finite());
+        assert!((optimum - 1.505_199_322_3).abs() <= 1e-6);
         assert!(optimum >= diversification_ratio(&cov, &[1.0 / 3.0; 3]));
 
         for i in 0..3 {
             for j in 0..3 {
-                if i == j || weights[j] < 1e-3 {
+                if i == j {
                     continue;
                 }
 
                 let mut perturbed = weights.clone();
-                perturbed[i] += 1e-3;
-                perturbed[j] -= 1e-3;
+                perturbed[i] += 1e-4;
+                perturbed[j] -= 1e-4;
 
                 assert!(optimum > diversification_ratio(&cov, &perturbed));
             }

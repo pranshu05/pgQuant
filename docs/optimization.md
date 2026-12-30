@@ -173,6 +173,11 @@ FROM pgquant_mdp_optimize(
 ORDER BY asset_index;
 ```
 
+The expected weights are approximately `0.31428571`, `0.17142857`
+and `0.51428571`. Their diversification ratio is `1.5051993223`,
+against `1.4383899045` at equal weights and `1.5` at
+inverse-volatility weights.
+
 ### Mathematical formulation
 
 Let `Sigma` denote the covariance matrix and
@@ -294,7 +299,7 @@ Both mean-variance functions reject an empty `returns` array, a covariance array
 
 `pgquant_black_litterman` expects `P` to be `K * N`, `Q` to be `K` and `Omega` to be `K * K`, all consistent with the number of views.
 
-`pgquant_mv_optimize_unconstrained`, `pgquant_mv_optimize_constrained`, `pgquant_risk_parity_optimize`, `pgquant_hrp_optimize`, `pgquant_portfolio_var_es` and `pgquant_risk_decomposition` reject an asymmetric covariance matrix with `Covariance matrix must be symmetric.`, and `pgquant_black_litterman` applies the same test to its covariance and to `Omega`, reporting `Omega matrix must be symmetric.`. The test is relative: each pair of mirrored entries may differ by at most `1e-8` times the geometric mean of the two corresponding variances, so rounding is tolerated and a matrix assembled from one triangle of a correlation table, or from a source that rounds each cell independently, is refused.
+`pgquant_mv_optimize_unconstrained`, `pgquant_mv_optimize_constrained`, `pgquant_risk_parity_optimize`, `pgquant_hrp_optimize`, `pgquant_mdp_optimize`, `pgquant_risk_budget_optimize`, `pgquant_portfolio_var_es` and `pgquant_risk_decomposition` reject an asymmetric covariance matrix with `Covariance matrix must be symmetric.`, and `pgquant_black_litterman` applies the same test to its covariance and to `Omega`, reporting `Omega matrix must be symmetric.`. The test is relative: each pair of mirrored entries may differ by at most `1e-8` times the geometric mean of the two corresponding variances, so rounding is tolerated and a matrix assembled from one triangle of a correlation table, or from a source that rounds each cell independently, is refused.
 
 ## Generalized risk budgeting
 
