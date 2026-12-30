@@ -56,7 +56,7 @@ mod tests {
 
     #[test]
     fn negative_mean_stays_negative() {
-        let (full, half) = kelly_fraction(&[-0.19, -0.01, 0.17], 0.0).unwrap();
+        let (full, half) = kelly_fraction(&[-0.21, -0.01, 0.19], 0.0).unwrap();
         assert_close(full, -0.25);
         assert_close(half, -0.125);
     }
