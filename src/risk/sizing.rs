@@ -36,7 +36,7 @@ pub fn pgquant_kelly_fraction(
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use super::kelly_fraction;
 
     fn assert_close(actual: f64, expected: f64) {
@@ -97,7 +97,7 @@ mod tests {
 
 #[cfg(feature = "pg_test")]
 #[pg_schema]
-mod tests_pg {
+mod tests {
     use pgrx::prelude::*;
 
     #[pg_test]
