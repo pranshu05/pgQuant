@@ -151,6 +151,58 @@ Alias: `pgq_shrinkage_cov_oas_matrix`.
   ```
   It needs a strictly positive, finite variance for every symbol; a constant series makes the correlations undefined and raises an error rather than returning `NaN`.
 
+## Random matrix theory covariance cleaning
+
+Random matrix theory (RMT) separates potentially informative eigenvalues from sampling noise.
+
+For N symbols and T aligned dates, the Marchenko-Pastur upper edge is:
+
+`lambda_plus = (1 + sqrt(N / T))^2`
+
+Eigenvalues above this edge are retained. The remaining eigenvalues are replaced by their arithmetic mean, preserving the correlation trace during clipping.
+
+The reconstructed correlation matrix is normalized to unit diagonal before restoring the original sample standard deviations. This preserves individual asset variances up to floating-point rounding. Renormalization slightly perturbs the clipped eigenvalue spectrum. The trace-preservation guarantee applies to the correlation matrix at the clipping step, not to the covariance trace.
+
+### `pgquant_cov_rmt(query TEXT)`
+
+- Returns `TABLE(symbol1 TEXT, symbol2 TEXT, covariance DOUBLE PRECISION)`.
+- Returns one row per ordered symbol pair.
+- Alias: `pgq_cov_rmt`.
+
+Example:
+
+    SELECT * FROM pgquant_cov_rmt(
+        $$SELECT symbol, date, simple_return FROM rets$$
+    );
+
+### `pgquant_rmt_spectrum(query TEXT)`
+
+Returns one row containing:
+
+- `lambda_plus DOUBLE PRECISION`: Marchenko-Pastur upper edge.
+- `n_signal INTEGER`: number of signal eigenvalues.
+- `n_noise INTEGER`: number of noise eigenvalues.
+- `n_symbols INTEGER`: number of symbols.
+- `n_dates INTEGER`: number of aligned dates.
+
+Alias: `pgq_rmt_spectrum`.
+
+Example:
+
+    SELECT * FROM pgquant_rmt_spectrum(
+        $$SELECT symbol, date, simple_return FROM rets$$
+    );
+
+Both functions require at least two symbols, positive finite sample variances and N < T. Duplicate symbol/date pairs, NULL and non-finite returns are rejected. Empty input returns no rows.
+
+When all eigenvalues are classified as noise, the cleaned correlation matrix becomes the identity matrix up to numerical rounding.
+
+References:
+
+- Laloux et al. (1999), Noise Dressing of Financial Correlation Matrices.
+- Bun, Bouchaud and Potters (2017), Cleaning large correlation matrices: tools from random matrix theory.
+
+
 ## Rolling covariance
 
 A single matrix summarises the whole sample. A rolling one gives you a matrix per date, so you can watch correlations move.
