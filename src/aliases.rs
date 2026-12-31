@@ -236,6 +236,27 @@ pub fn pgq_jarque_bera(
     crate::risk::statistics::pgquant_jarque_bera(returns)
 }
 
+/// `pgq_` alias for [`crate::risk::evt::pgquant_evt_tail`].
+#[allow(clippy::type_complexity)]
+#[pg_extern]
+pub fn pgq_evt_tail(
+    returns: Vec<f64>,
+    threshold: f64,
+    confidence: default!(f64, 0.99),
+) -> TableIterator<
+    'static,
+    (
+        name!(threshold, f64),
+        name!(n_exceedances, i32),
+        name!(sigma, f64),
+        name!(xi, f64),
+        name!(var, f64),
+        name!(es, Option<f64>),
+    ),
+> {
+    crate::risk::evt::pgquant_evt_tail(returns, threshold, confidence)
+}
+
 /// `pgq_` alias for [`crate::risk::var_es::pgquant_var_historical`].
 #[pg_extern]
 pub fn pgq_var_historical(returns: Vec<f64>, confidence: f64) -> f64 {

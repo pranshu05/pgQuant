@@ -176,6 +176,111 @@ The Cornish-Fisher expansion adjusts the normal quantile using the sample skewne
   SELECT pgquant_es_cf(ARRAY[0.01, -0.02, 0.03, -0.05, 0.0, 0.02]::double precision[], 0.95);
   ```
 
+## Extreme value theory: peaks over threshold
+
+The peaks-over-threshold method models losses beyond a positive
+threshold using a generalized Pareto distribution (GPD). Unlike
+historical VaR and ES, it extrapolates the fitted tail beyond the
+empirical quantiles.
+
+### `pgquant_evt_tail(returns DOUBLE PRECISION[], threshold DOUBLE PRECISION, confidence DOUBLE PRECISION DEFAULT 0.99)`
+
+Alias: `pgq_evt_tail`.
+
+The function converts returns to losses (`L = -r`) and retains strict
+exceedances `y = L - threshold` where `L > threshold`.
+
+The GPD scale (`sigma`) and shape (`xi`) are fitted using the
+Hosking-Wallis probability-weighted moments (PWM) estimator.
+The fit is deterministic and non-iterative.
+
+For sorted exceedances, the survival-weighted sample moments are:
+
+- `a0 = mean(y)`
+- `a1 = mean(y_i * (m - i) / (m - 1))`, using one-based ranks
+  `i = 1, ..., m` for `m` exceedances.
+
+The fitted parameters are:
+
+- `sigma = 2 * a0 * a1 / (a0 - 2 * a1)`
+- `xi = 1 - 2 * a1 / (a0 - 2 * a1)`
+
+The function returns one row:
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `threshold` | DOUBLE PRECISION | Input loss threshold |
+| `n_exceedances` | INTEGER | Number of losses strictly above the threshold |
+| `sigma` | DOUBLE PRECISION | Fitted GPD scale |
+| `xi` | DOUBLE PRECISION | Fitted GPD shape |
+| `var` | DOUBLE PRECISION | Tail value at risk |
+| `es` | DOUBLE PRECISION | Tail expected shortfall, or NULL |
+
+With `p = n_exceedances / n` and confidence `q`, the extrapolated
+VaR is:
+
+- `VaR = threshold + (sigma / xi) * ((p / (1 - q))^xi - 1)`
+  when `xi != 0`.
+- `VaR = threshold + sigma * ln(p / (1 - q))` when `xi = 0`.
+
+For `xi < 1`, expected shortfall is:
+
+`ES = (VaR + sigma - xi * threshold) / (1 - xi)`.
+
+ES is returned as NULL when `xi >= 1`, because the fitted distribution
+has no finite mean. Standard PWM on positive, non-degenerate
+exceedances produces `xi < 1` in exact arithmetic. A fitted shape near
+one is at the boundary of what this estimator can reliably fit.
+The NULL-ES branch is a defensive safeguard in tail extrapolation,
+not a claim that PWM can consistently estimate shapes above one.
+
+Near-constant exceedances can make the moment denominator numerically
+degenerate and are rejected instead of returning unreliable parameters.
+
+**Validation:**
+
+- At least 20 finite returns are required.
+- The threshold must be positive and finite.
+- At least 10 strict exceedances are required.
+- Confidence must be strictly between zero and one.
+- Confidence must exceed `1 - n_exceedances / n`.
+- Degenerate fits and non-finite computed results raise errors.
+
+**Example:**
+
+```sql
+SELECT *
+FROM pgquant_evt_tail(
+    ARRAY(
+        SELECT -i::float8 / 1000.0
+        FROM generate_series(1, 40) AS g(i)
+        ORDER BY i
+    ),
+    0.02,
+    0.99
+);
+```
+
+### Comparison with historical risk estimation
+
+A deterministic regression fixture contains 10,000 observations:
+8,000 zero returns and 2,000 losses generated from GPD exceedances
+with threshold 0.02, scale 0.02 and shape 0.5.
+
+At 99% confidence:
+
+| Estimator | VaR | ES |
+| --- | ---: | ---: |
+| Historical | 0.149748 | 0.283320 |
+| EVT | 0.147954 | 0.291684 |
+
+These are reproducible results from a synthetic fixture, not a
+guarantee that EVT always produces larger risk estimates.
+
+Reference: Hosking, J. R. M. and Wallis, J. R. (1987),
+*Parameter and Quantile Estimation for the Generalized Pareto Distribution*.
+
+
 ## Rolling VaR and ES
 
 A single VaR describes one sample. A rolling series shows how the estimate moved, using the historical method over a window.
