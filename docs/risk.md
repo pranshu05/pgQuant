@@ -648,3 +648,58 @@ chi-squared distribution with two degrees of freedom.
   observations.
 - Very large statistics may produce a p-value of zero
   due to floating-point underflow.
+
+## Augmented Dickey-Fuller test for stationarity
+
+Regressing one series on another assumes that both are stationary. Two series that only trend together give a high R-squared and a large t-statistic that mean nothing. This test checks a series before you rely on such a regression.
+
+### `pgquant_adf_test(series DOUBLE PRECISION[], lags INTEGER DEFAULT 0)`
+
+Alias: `pgq_adf_test`.
+
+- **Arguments:** `series`, the levels to test in time order; `lags`, the number of lagged differences in the regression. Zero gives the plain Dickey-Fuller test. More lags absorb autocorrelation in the changes.
+- **Returns:** `TABLE(statistic DOUBLE PRECISION, lags INT, n_obs INT, critical_1pct DOUBLE PRECISION, critical_5pct DOUBLE PRECISION, critical_10pct DOUBLE PRECISION, stationary_5pct BOOLEAN)`.
+- **Example:** a series that moves around a fixed level, and its running total, which does not:
+  ```sql
+  WITH steps AS (
+      SELECT i, ((i * i * 7 + i * 3) % 11)::float8 - 4.5 AS e
+      FROM generate_series(1, 60) AS g(i)
+  ),
+  series AS (
+      SELECT array_agg(e ORDER BY i) AS level,
+             array_agg(total ORDER BY i) AS running_total
+      FROM (SELECT i, e, sum(e) OVER (ORDER BY i) AS total FROM steps) AS s
+  )
+  SELECT name, round(statistic::numeric, 3) AS statistic, n_obs,
+         round(critical_5pct::numeric, 3) AS critical_5pct, stationary_5pct
+  FROM series,
+       LATERAL (VALUES ('level', level), ('running total', running_total)) AS v(name, y),
+       LATERAL pgquant_adf_test(y);
+  ```
+  ```text
+       name      | statistic | n_obs | critical_5pct | stationary_5pct
+  ---------------+-----------+-------+---------------+-----------------
+   level         |   -20.316 |    59 |        -2.912 | t
+   running total |    -1.553 |    59 |        -2.912 | f
+  ```
+
+The regression has a constant and no trend:
+
+`Δy_t = gamma * y_{t-1} + sum(delta_i * Δy_{t-i}, i = 1..lags) + c + e_t`
+
+`statistic` is `gamma / se(gamma)`. The null hypothesis is `gamma = 0`, a unit root. `n_obs` is the number of observations the regression used, which is `lags + 1` fewer than the length of the series.
+
+### Reading the result
+
+- The test is one-sided. Only a statistic below the critical value rejects a unit root, and `stationary_5pct` is `statistic < critical_5pct`. A large positive statistic is evidence of a unit root, however far it is from zero.
+- Do not compare the statistic with a normal or Student-t table. Under a unit root it follows the Dickey-Fuller distribution, where the 5% critical value is about -2.9 rather than -1.6.
+- The critical values depend on `n_obs`. They come from the response surface `b_inf + b_1/N + b_2/N^2 + b_3/N^3` in [MacKinnon (2010)](https://www.econ.queensu.ca/sites/econ.queensu.ca/files/qed_wp_1227.pdf), Table 2, for one series with a constant.
+- `stationary_5pct = false` does not prove a unit root. The test often misses slow mean reversion in short samples.
+- A series that is stationary around a trend can look like a unit root here, because the regression has no trend term.
+
+### Validation
+
+- At least 20 observations must be left after differencing and lags, because MacKinnon simulated no smaller sample.
+- `lags` must not be negative, and there must be more observations than coefficients. The error names the largest `lags` allowed.
+- NaN and infinite values are rejected.
+- A constant series, or one that the regression fits exactly such as a straight line, raises an error, because the t-statistic is undefined.

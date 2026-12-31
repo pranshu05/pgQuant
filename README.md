@@ -28,6 +28,7 @@ pgQuant is a PostgreSQL extension written in Rust with `pgrx` that brings quanti
 - Drawdown and risk-adjusted ratios: `pgquant_max_drawdown`, `pgquant_drawdown_stats`, `pgquant_calmar`, `pgquant_sharpe`, `pgquant_sortino`, `pgquant_alpha`, `pgquant_beta`, `pgquant_tracking_error`, `pgquant_information_ratio`.
 - Growth-optimal position sizing from a return series (`pgquant_kelly_fraction`).
 - Jarque-Bera normality test with skewness, excess kurtosis and a chi-squared p-value (`pgquant_jarque_bera`).
+- Augmented Dickey-Fuller test for a unit root, with MacKinnon critical values (`pgquant_adf_test`).
 
 **Volatility** ([docs/volatility.md](docs/volatility.md))
 - Rolling volatility with a configurable window (`pgquant_rolling_vol`).

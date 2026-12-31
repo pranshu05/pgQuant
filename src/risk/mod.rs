@@ -12,4 +12,6 @@ pub mod sizing;
 
 pub mod statistics;
 
+pub mod stationarity;
+
 pub mod evt;
