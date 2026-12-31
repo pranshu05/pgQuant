@@ -317,6 +317,24 @@ pub fn pgq_es_backtest(
     crate::risk::es_backtest::pgquant_es_backtest(returns, var_forecast, es_forecast, confidence)
 }
 
+/// `pgq_` alias for [`crate::risk::statistics::pgquant_ljung_box`].
+#[pg_extern]
+pub fn pgq_ljung_box(
+    returns: Vec<f64>,
+    lags: default!(i32, 10),
+    squared: default!(bool, false),
+) -> TableIterator<
+    'static,
+    (
+        name!(statistic, f64),
+        name!(p_value, f64),
+        name!(lags, i32),
+        name!(n, i32),
+    ),
+> {
+    crate::risk::statistics::pgquant_ljung_box(returns, lags, squared)
+}
+
 /// `pgq_` alias for [`crate::risk::var_backtest::pgquant_var_backtest`].
 #[allow(clippy::type_complexity)]
 #[pg_extern]
