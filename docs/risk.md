@@ -354,6 +354,42 @@ SELECT round(pgquant_sharpe(r, 0.0, 252)::numeric, 3)  AS sharpe,
 FROM (SELECT array_agg(simple_return ORDER BY date) AS r FROM rets) t;
 ```
 
+### `pgquant_probabilistic_sharpe(returns DOUBLE PRECISION[], benchmark_sharpe DOUBLE PRECISION DEFAULT 0.0)`
+
+Estimates the probability that the true Sharpe ratio exceeds a specified
+benchmark, accounting for sample size, skewness, and raw kurtosis.
+
+Reference: Bailey and Lopez de Prado (2012),
+*The Sharpe Ratio Efficient Frontier*.
+
+The formula is:
+
+`PSR = Phi((SR - benchmark) * sqrt(n - 1) / sqrt(1 - skewness * SR + (kurtosis - 1) * SR^2 / 4))`
+
+Both Sharpe ratios are per-period, without annualization.
+Sharpe uses sample standard deviation, while skewness and raw kurtosis
+use standardized central moments. The risk-free rate is zero.
+
+The result is a probability between 0 and 1.
+
+```sql
+SELECT pgquant_probabilistic_sharpe(
+    ARRAY[0.02, -0.01, 0.03, 0.0]::DOUBLE PRECISION[],
+    0.0
+);
+-- Approximately 0.8253967984
+```
+
+For the same Sharpe ratio above the benchmark, a larger sample
+provides stronger statistical evidence.
+
+The function rejects fewer than two observations, non-finite inputs,
+zero standard deviation, and non-finite or nonpositive denominator terms.
+Denominators indistinguishable from zero within floating-point rounding
+tolerance are also rejected.
+
+Alias: `pgq_probabilistic_sharpe`.
+
 ### `pgquant_sharpe(returns DOUBLE PRECISION[], risk_free DOUBLE PRECISION, periods_per_year INTEGER)`
 - **Arguments:** `returns`; `risk_free`, per period; `periods_per_year`.
 - **Returns:** `DOUBLE PRECISION`, `(mean(r) - risk_free) / stddev_samp(r) * sqrt(periods_per_year)`. The standard deviation is the sample one (`n - 1`), the same as PostgreSQL's `stddev_samp`.
