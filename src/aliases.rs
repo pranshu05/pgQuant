@@ -701,6 +701,35 @@ pub fn pgq_factor_regression(
     crate::factors::regression::pgquant_factor_regression(asset_returns, factor_returns, n_factors)
 }
 
+/// Short alias for Newey-West HAC factor regression.
+#[allow(clippy::type_complexity)]
+#[pg_extern]
+pub fn pgq_factor_regression_hac(
+    asset_returns: Vec<f64>,
+    factor_returns: Vec<f64>,
+    n_factors: i32,
+    max_lag: i32,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(term, String),
+            name!(estimate, f64),
+            name!(std_error, f64),
+            name!(t_stat, f64),
+            name!(p_value, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::factors::regression::pgquant_factor_regression_hac(
+        asset_returns,
+        factor_returns,
+        n_factors,
+        max_lag,
+    )
+}
+
 /// `pgq_` alias for [`crate::factors::regression::pgquant_factor_regression_stats`].
 #[allow(clippy::type_complexity)]
 #[pg_extern]

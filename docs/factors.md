@@ -140,6 +140,24 @@ The same fit, reported as fit quality instead of coefficients.
   ```
   `r_squared` is the share of variance the factors explain. `adj_r_squared` charges for the number of factors, which is the one to compare across specifications with different `K`.
 
+
+### pgquant_factor_regression_hac
+
+Accepts asset_returns, factor_returns, n_factors and max_lag.
+
+Returns OLS estimates with Newey-West HAC standard errors
+using Bartlett kernel weights.
+
+- Supply observations in chronological order.
+- Maximum lag must be between zero and T - 1.
+- Finite-sample correction: T / (T - K - 1).
+- Lag zero corresponds to HC1 standard errors.
+- P-values use Student-t with T - K - 1 degrees of freedom.
+- Returns the same columns as conventional factor regression.
+- Short alias: pgq_factor_regression_hac.
+
+Reference: Newey and West (1987).
+
 ## Numerical behavior
 
 Factor regression uses QR decomposition after independently scaling
