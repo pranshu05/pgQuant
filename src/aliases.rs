@@ -169,6 +169,15 @@ pub fn pgq_sharpe(returns: Vec<f64>, risk_free: f64, periods_per_year: i32) -> f
     crate::risk::ratios::pgquant_sharpe(returns, risk_free, periods_per_year)
 }
 
+/// `pgq_` alias for [`crate::risk::sizing::pgquant_kelly_fraction`].
+#[pg_extern]
+pub fn pgq_kelly_fraction(
+    returns: Vec<f64>,
+    risk_free: default!(f64, 0.0),
+) -> TableIterator<'static, (name!(full_kelly, f64), name!(half_kelly, f64))> {
+    crate::risk::sizing::pgquant_kelly_fraction(returns, risk_free)
+}
+
 /// `pgq_` alias for [`crate::risk::ratios::pgquant_sortino`].
 #[pg_extern]
 pub fn pgq_sortino(returns: Vec<f64>, risk_free: f64, periods_per_year: i32) -> f64 {

@@ -387,6 +387,30 @@ FROM (SELECT array_agg(simple_return ORDER BY date) AS r FROM rets) t;
   ```
   Tracking error alone says how much the portfolio deviates; the information ratio says whether the deviation paid.
 
+### Kelly fraction
+
+`pgquant_kelly_fraction(returns, risk_free = 0)` returns one row with
+`full_kelly` and `half_kelly`, the growth-optimal fraction of capital for a
+per-period return series:
+
+```sql
+SELECT * FROM pgquant_kelly_fraction(ARRAY[0.21, 0.01, -0.19]::float8[], 0.0);
+-- full_kelly | half_kelly
+--       0.25 |      0.125
+```
+
+`full_kelly = (mean(returns) - risk_free) / var_samp(returns)`, using sample
+variance with an `n - 1` denominator to match `pgquant_sharpe`, and
+`half_kelly = full_kelly / 2`. The fraction is per-period: a daily series
+gives a daily fraction, which must be annualised by the caller before
+comparing it with annual figures.
+
+A negative excess mean gives a negative fraction, meaning the growth-optimal
+position is short; it is not floored at zero. Small variance can give a
+fraction above 1, which implies leverage and the drawdown that comes with it,
+so treat large values as a warning rather than a target. Fewer than two
+returns, non-finite input, or zero variance raise an error.
+
 ## Errors
 
 `confidence` must be strictly between `0` and `1` everywhere it appears. The parametric VaR and ES functions also require a strictly positive, finite standard deviation, and the Student-t versions a strictly positive `dof`; a constant series has no Gaussian or t VaR to report.

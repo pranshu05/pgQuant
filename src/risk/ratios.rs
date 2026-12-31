@@ -3,7 +3,7 @@ use pgrx::prelude::*;
 /// Shared validation for the performance ratios: at least two finite
 /// observations, a finite per-period risk-free rate, and a positive
 /// annualization factor.
-fn validate_ratio_inputs(
+pub(crate) fn validate_ratio_inputs(
     returns: &[f64],
     risk_free: f64,
     periods_per_year: i32,
@@ -33,7 +33,7 @@ fn validate_ratio_inputs(
 /// 0.0010000000000000007), which turns its "zero" standard deviation into a
 /// tiny positive number. Welford's update keeps `m2` at exactly zero for any
 /// constant series.
-fn mean_and_m2(returns: &[f64]) -> (f64, f64) {
+pub(crate) fn mean_and_m2(returns: &[f64]) -> (f64, f64) {
     let mut mean = 0.0;
     let mut m2 = 0.0;
     for (index, &value) in returns.iter().enumerate() {
