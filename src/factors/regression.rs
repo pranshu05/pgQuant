@@ -195,6 +195,73 @@ pub fn compute_factor_regression(
     factor_returns: &[f64],
     n_factors: i32,
 ) -> Result<FactorRegressionResult, &'static str> {
+    compute_factor_regression_impl(asset_returns, factor_returns, n_factors, None)
+}
+
+/// OLS factor regression with Newey-West HAC inference.
+pub fn compute_factor_regression_hac(
+    asset_returns: &[f64],
+    factor_returns: &[f64],
+    n_factors: i32,
+    max_lag: i32,
+) -> Result<FactorRegressionResult, &'static str> {
+    compute_factor_regression_impl(asset_returns, factor_returns, n_factors, Some(max_lag))
+}
+
+/// Bartlett-weighted HAC standard errors in normalized QR coordinates.
+///
+/// Summing squared overlapping windows of the coefficient influence
+/// scores gives the diagonal of the Bartlett sandwich covariance
+/// without subtracting potentially large covariance terms.
+fn hac_standard_errors(
+    q: &DMatrix<f64>,
+    r_inv: &DMatrix<f64>,
+    residuals: &DVector<f64>,
+    lag: usize,
+) -> Vec<f64> {
+    let n = residuals.len();
+    let p = r_inv.nrows();
+    let width = lag + 1;
+    let influence = r_inv * q.transpose();
+    let correction = (n as f64 / (n - p) as f64).sqrt();
+    let denominator = (width as f64).sqrt();
+
+    (0..p)
+        .map(|j| {
+            let scores: Vec<f64> = (0..n).map(|i| influence[(j, i)] * residuals[i]).collect();
+
+            let mut sum = 0.0_f64;
+            let mut compensation = 0.0_f64;
+            let mut norm = 0.0_f64;
+
+            for i in 0..(n + lag) {
+                let incoming = scores.get(i).copied().unwrap_or(0.0);
+                let outgoing = if i >= width { scores[i - width] } else { 0.0 };
+
+                for value in [incoming, -outgoing] {
+                    let next = sum + value;
+                    compensation += if sum.abs() >= value.abs() {
+                        (sum - next) + value
+                    } else {
+                        (value - next) + sum
+                    };
+                    sum = next;
+                }
+
+                norm = norm.hypot((sum + compensation) / denominator);
+            }
+
+            norm * correction
+        })
+        .collect()
+}
+
+fn compute_factor_regression_impl(
+    asset_returns: &[f64],
+    factor_returns: &[f64],
+    n_factors: i32,
+    max_lag: Option<i32>,
+) -> Result<FactorRegressionResult, &'static str> {
     if n_factors < 1 {
         return Err("Number of factors must be at least 1");
     }
@@ -211,6 +278,12 @@ pub fn compute_factor_regression(
         return Err("Number of observations must be greater than n_factors + 1");
     }
     let n_obs = i32::try_from(t).map_err(|_| "Number of observations exceeds i32::MAX")?;
+
+    if let Some(lag) = max_lag {
+        if lag < 0 || lag as usize >= t {
+            return Err("Maximum lag must be between 0 and n_obs - 1");
+        }
+    }
 
     if asset_returns.iter().any(|r| !r.is_finite()) {
         return Err("Asset returns array cannot contain NaN or infinite values");
@@ -385,6 +458,9 @@ pub fn compute_factor_regression(
         .ok_or("Factor matrix is singular or collinear; regression is not identified")?;
 
     let residuals = &y - (&x * &beta);
+
+    let hac_errors = max_lag.map(|lag| hac_standard_errors(&q, &r_inv, &residuals, lag as usize));
+
     let rss = residuals.dot(&residuals);
 
     let y_mean = y.sum() / (t as f64);
@@ -433,7 +509,10 @@ pub fn compute_factor_regression(
         };
         let estimate = beta[j];
 
-        let std_error = residual_std_error * r_inv.row(j).norm();
+        let std_error = match &hac_errors {
+            Some(errors) => errors[j],
+            None => residual_std_error * r_inv.row(j).norm(),
+        };
 
         if !estimate.is_finite() || !std_error.is_finite() {
             return Err("Regression inference exceeds representable range");
@@ -530,6 +609,41 @@ pub fn pgquant_factor_regression(
     })))
 }
 
+/// Factor regression with Newey-West HAC inference.
+#[allow(clippy::type_complexity)]
+#[pg_extern]
+pub fn pgquant_factor_regression_hac(
+    asset_returns: Vec<f64>,
+    factor_returns: Vec<f64>,
+    n_factors: i32,
+    max_lag: i32,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(term, String),
+            name!(estimate, f64),
+            name!(std_error, f64),
+            name!(t_stat, f64),
+            name!(p_value, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    let result = compute_factor_regression_hac(&asset_returns, &factor_returns, n_factors, max_lag)
+        .unwrap_or_else(|e| pgrx::error!("{}", e));
+
+    Ok(TableIterator::new(result.terms.into_iter().map(|row| {
+        (
+            row.term,
+            row.estimate,
+            row.std_error,
+            row.t_stat,
+            row.p_value,
+        )
+    })))
+}
+
 /// Returns goodness-of-fit summary statistics (`n_obs`, `r_squared`,
 /// `adj_r_squared`, `residual_std_error`) for the same OLS factor regression
 /// specification as [`pgquant_factor_regression`].
@@ -565,6 +679,108 @@ pub fn pgquant_factor_regression_stats(
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    #[test]
+    fn test_hac_scale_invariance() {
+        let x = [-3., -2., -1., 0., 1., 2., 3.];
+        let y = [-6., -6., 0., 2., 6., 6., 12.];
+
+        let base = compute_factor_regression_hac(&y, &x, 1, 2).unwrap();
+
+        for scale in [1e-200, 1e200] {
+            let scaled: Vec<f64> = y.iter().map(|v| v * scale).collect();
+
+            let result = compute_factor_regression_hac(&scaled, &x, 1, 2).unwrap();
+
+            for j in 0..2 {
+                issue201_assert_close(result.terms[j].std_error / scale, base.terms[j].std_error);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "Performance benchmark"]
+    fn benchmark_newey_west_hac() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        for n in [4096, 100000] {
+            let x: Vec<f64> = (0..n)
+                .map(|i| ((i * 17 % 101) as f64 - 50.0) / 50.0)
+                .collect();
+
+            let y: Vec<f64> = x
+                .iter()
+                .enumerate()
+                .map(|(i, v)| 0.5 + 2.0 * v + (i as f64 * 0.17).sin() * 0.1)
+                .collect();
+
+            for lag in [0, 32, 256, 1024] {
+                let mut timings = Vec::new();
+
+                for _ in 0..3 {
+                    let start = Instant::now();
+
+                    let result = compute_factor_regression_hac(&y, &x, 1, lag).unwrap();
+
+                    black_box(result);
+                    timings.push(start.elapsed().as_secs_f64() * 1000.0);
+                }
+
+                timings.sort_by(f64::total_cmp);
+
+                println!("n={n}, lag={lag}, median={:.3} ms", timings[1]);
+            }
+        }
+    }
+
+    #[test]
+    fn test_hac_reference_values() {
+        let y = [1., 4., 2., 8., 5., 10., 4., 9.];
+        let x = [
+            -3., 1., -2., 0., -1., 2., 0., -1., 1., 3., 2., 1., 3., -2., 4., 2.,
+        ];
+
+        let references = [
+            (
+                0,
+                [1.3327657593549822, 0.34602884745452744, 0.7554056979211581],
+            ),
+            (
+                2,
+                [1.1041297740950196, 0.19311630345470415, 0.8651151321673579],
+            ),
+            (
+                7,
+                [0.6028884957721993, 0.1550656681547394, 0.5788221893091576],
+            ),
+        ];
+
+        for (lag, expected) in references {
+            let r = compute_factor_regression_hac(&y, &x, 2, lag).unwrap();
+            let ols = compute_factor_regression(&y, &x, 2).unwrap();
+
+            for j in 0..3 {
+                issue201_assert_close(r.terms[j].estimate, ols.terms[j].estimate);
+                issue201_assert_close(r.terms[j].std_error, expected[j]);
+            }
+        }
+    }
+
+    #[test]
+    fn test_hac_invalid_lags() {
+        let y = [1., 4., 2., 8., 5.];
+        let x = [1., 2., 3., 4., 5.];
+        assert!(compute_factor_regression_hac(&y, &x, 1, -1).is_err());
+        assert!(compute_factor_regression_hac(&y, &x, 1, 5).is_err());
+    }
+
+    #[test]
+    fn test_hac_constant_response() {
+        let r = compute_factor_regression_hac(&[2.; 5], &[1., 2., 3., 4., 5.], 1, 2).unwrap();
+        assert_eq!(r.terms[0].estimate, 2.0);
+        assert!(r.terms.iter().all(|t| t.std_error == 0.0));
+    }
 
     fn issue201_assert_close(actual: f64, expected: f64) {
         assert!(actual.is_finite(), "Nonfinite result: {actual}");
@@ -1055,6 +1271,21 @@ mod unit_tests {
 #[pg_schema]
 mod tests {
     use super::*;
+
+    #[pg_test]
+    fn pg_hac_reference() {
+        let valid = Spi::get_one::<bool>(
+            "SELECT abs(std_error - 1.1041297740950196) < 1e-10
+             FROM pgq_factor_regression_hac(
+                 ARRAY[1,4,2,8,5,10,4,9]::double precision[],
+                 ARRAY[-3,1,-2,0,-1,2,0,-1,1,3,2,1,3,-2,4,2]::double precision[],
+                 2, 2
+             ) WHERE term = 'intercept'",
+        )
+        .unwrap()
+        .unwrap();
+        assert!(valid);
+    }
 
     #[pg_test]
     fn pg_issue201_constant_response_statistics() {
