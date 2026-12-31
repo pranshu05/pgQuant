@@ -4,7 +4,7 @@ Bond pricing and interest-rate sensitivity for a plain fixed-coupon bond, assumi
 
 All functions here also exist under the `pgq_` prefix. The `pgquant_` names are the documented ones.
 
-Both functions take the same arguments:
+Bond pricing and duration take the same arguments:
 
 | Argument | Meaning |
 | --- | --- |
@@ -29,6 +29,50 @@ SELECT pgquant_bond_price(1000, 0.05, 0.04, 10, 2);
 SELECT pgquant_bond_price(1000, 0.05, 0.05, 10, 2);  -- 1000
 SELECT pgquant_bond_price(1000, 0, 0.05, 5, 1);      -- 783.526...
 ```
+
+## Yield to maturity
+
+`pgquant_bond_ytm(price, face, coupon_rate, years, freq)` recovers
+the annual yield to maturity implied by a quoted bond price.
+
+Alias: `pgq_bond_ytm`.
+
+The solver uses bracketed bisection and shares the cash-flow
+calculation and input validation used by `pgquant_bond_price`.
+
+- The quoted price must be positive and finite.
+- Negative yields are supported within the domain `ytm > -freq`.
+- An exact par price returns the coupon rate exactly.
+- A price above par implies a yield below the coupon rate, but
+  not necessarily a negative yield.
+- A price above the undiscounted cash-flow sum implies a
+  negative yield.
+- Extreme prices may raise an error if the required yield is
+  outside the representable floating-point range.
+
+```sql
+-- Recover the yield from a quoted bond price.
+SELECT pgquant_bond_ytm(973.42, 1000, 0.05, 10, 2);
+-- 0.053466135984655...
+
+-- Round trip: price the bond and recover its original yield.
+SELECT pgquant_bond_ytm(
+    pgquant_bond_price(1000, 0.05, 0.04, 10, 2),
+    1000, 0.05, 10, 2
+);
+-- 0.04
+
+-- Premium bond with a positive yield.
+SELECT pgquant_bond_ytm(110, 100, 0.02, 10, 2);
+
+-- Price above total undiscounted cash flows: negative yield.
+SELECT pgquant_bond_ytm(130, 100, 0.02, 10, 2);
+```
+
+For zero-coupon bonds, the solution can also be checked against
+the independent closed-form expression:
+
+`ytm = freq * ((face / price)^(1 / (years * freq)) - 1)`.
 
 ## Duration and convexity
 

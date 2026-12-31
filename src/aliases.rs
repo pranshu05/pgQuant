@@ -1390,6 +1390,12 @@ pub fn pgq_bond_price(face: f64, coupon_rate: f64, ytm: f64, years: f64, freq: i
     crate::fixed_income::bond::pgquant_bond_price(face, coupon_rate, ytm, years, freq)
 }
 
+/// `pgq_` alias for [`crate::fixed_income::bond::pgquant_bond_ytm`].
+#[pg_extern(immutable, parallel_safe)]
+pub fn pgq_bond_ytm(price: f64, face: f64, coupon_rate: f64, years: f64, freq: i32) -> f64 {
+    crate::fixed_income::bond::pgquant_bond_ytm(price, face, coupon_rate, years, freq)
+}
+
 /// `pgq_` alias for [`crate::fixed_income::bond::pgquant_bond_duration`].
 #[pg_extern(immutable, parallel_safe)]
 pub fn pgq_bond_duration(
