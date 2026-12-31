@@ -214,6 +214,22 @@ pub fn pgq_information_ratio(
     )
 }
 
+/// `pgq_` alias for [`crate::risk::statistics::pgquant_jarque_bera`].
+#[pg_extern]
+pub fn pgq_jarque_bera(
+    returns: Vec<f64>,
+) -> TableIterator<
+    'static,
+    (
+        name!(statistic, f64),
+        name!(p_value, f64),
+        name!(skewness, f64),
+        name!(excess_kurtosis, f64),
+    ),
+> {
+    crate::risk::statistics::pgquant_jarque_bera(returns)
+}
+
 /// `pgq_` alias for [`crate::risk::var_es::pgquant_var_historical`].
 #[pg_extern]
 pub fn pgq_var_historical(returns: Vec<f64>, confidence: f64) -> f64 {
