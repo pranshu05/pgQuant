@@ -163,6 +163,30 @@ pub fn pgq_portfolio_var_es(
     crate::risk::portfolio::pgquant_portfolio_var_es(weights, cov_matrix, confidence, mean_returns)
 }
 
+/// `pgq_` alias for [`crate::risk::es_decomposition::pgquant_es_decomposition`].
+#[pg_extern]
+#[allow(clippy::type_complexity)]
+pub fn pgq_es_decomposition(
+    query: &str,
+    weights: Vec<f64>,
+    confidence: default!(f64, 0.975),
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(asset_index, i32),
+            name!(weight, f64),
+            name!(marginal_es, f64),
+            name!(component_es, f64),
+            name!(pct_es, Option<f64>),
+            name!(portfolio_es, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::risk::es_decomposition::pgquant_es_decomposition(query, weights, confidence)
+}
+
 /// `pgq_` alias for [`crate::risk::ratios::pgquant_sharpe`].
 #[pg_extern]
 pub fn pgq_sharpe(returns: Vec<f64>, risk_free: f64, periods_per_year: i32) -> f64 {
