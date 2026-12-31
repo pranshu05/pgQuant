@@ -427,3 +427,53 @@ The ratios need at least two observations, and a positive `periods_per_year`. Ea
 `pgquant_rolling_var_es` rejects a duplicate `(symbol, date)` pair in its query result with `<function>: duplicate symbol/date pair for <symbol> on <date>` rather than letting the second row shadow the first.
 
 `pgquant_var_backtest` needs two arrays of equal length, and returns `NULL` for the statistics that are undefined rather than raising an error, since "no exceptions at all" is a result rather than a mistake.
+
+## Jarque-Bera Normality Test
+
+`pgquant_jarque_bera(returns)` tests whether an iid return
+series is consistent with normality based on skewness
+and excess kurtosis.
+
+Alias: `pgq_jarque_bera(returns)`.
+
+```sql
+SELECT *
+FROM pgquant_jarque_bera(
+    ARRAY[0.01, -0.02, 0.03, -0.05,
+          0.02, 0.0, 0.01, -0.01]::float8[]
+);
+```
+
+The function returns one row containing:
+
+| Column | Description |
+| --- | --- |
+| `statistic` | Jarque-Bera test statistic |
+| `p_value` | Asymptotic chi-squared upper-tail probability |
+| `skewness` | Population-moment skewness |
+| `excess_kurtosis` | Population-moment kurtosis minus three |
+
+The statistic is calculated as:
+
+`JB = (n / 6) * (S^2 + K^2 / 4)`
+
+where `S` is skewness, `K` is excess kurtosis, and
+`n` is the number of observations.
+
+The p-value is computed as `exp(-JB / 2)`, using the
+chi-squared distribution with two degrees of freedom.
+
+### Validation and interpretation
+
+- At least four observations are required.
+- NaN and infinite returns are rejected.
+- Standard deviation must be strictly positive and finite.
+- A p-value below 0.05 indicates rejection of normality
+  at the 5% significance level.
+- A large p-value does not establish normality.
+- The p-value is asymptotic and may be unreliable for
+  small samples.
+- The test assumes independent and identically distributed
+  observations.
+- Very large statistics may produce a p-value of zero
+  due to floating-point underflow.
