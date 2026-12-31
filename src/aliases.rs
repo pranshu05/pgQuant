@@ -169,6 +169,12 @@ pub fn pgq_sharpe(returns: Vec<f64>, risk_free: f64, periods_per_year: i32) -> f
     crate::risk::ratios::pgquant_sharpe(returns, risk_free, periods_per_year)
 }
 
+/// `pgq_` alias for [`crate::risk::ratios::pgquant_probabilistic_sharpe`].
+#[pg_extern]
+pub fn pgq_probabilistic_sharpe(returns: Vec<f64>, benchmark_sharpe: default!(f64, 0.0)) -> f64 {
+    crate::risk::ratios::pgquant_probabilistic_sharpe(returns, benchmark_sharpe)
+}
+
 /// `pgq_` alias for [`crate::risk::sizing::pgquant_kelly_fraction`].
 #[pg_extern]
 pub fn pgq_kelly_fraction(
