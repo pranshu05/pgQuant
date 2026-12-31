@@ -700,6 +700,6 @@ The regression has a constant and no trend:
 ### Validation
 
 - At least 20 observations must be left after differencing and lags, because MacKinnon simulated no smaller sample.
-- `lags` must not be negative, and there must be more observations than coefficients. The error names the largest `lags` allowed.
+- `lags` must not be negative, and there must be more observations than coefficients. Very long series allow fewer lags, to limit memory: 49 for 100,000 values. The error names the largest `lags` allowed.
 - NaN and infinite values are rejected.
 - A constant series, or one that the regression fits exactly such as a straight line, raises an error, because the t-statistic is undefined.

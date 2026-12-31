@@ -19,6 +19,11 @@ const MACKINNON_CONSTANT: [[f64; 4]; 3] = [
 /// The smallest sample that MacKinnon simulated to fit the response surface.
 const MIN_OBSERVATIONS: usize = 20;
 
+/// The most values the regression may hold, as observations times columns. It
+/// keeps memory to tens of megabytes and the QR decomposition to about a second,
+/// so a long series with many lags cannot exhaust the server.
+const MAX_REGRESSION_VALUES: usize = 5_000_000;
+
 /// Below this, relative to the size of the data, a sum of squares is rounding
 /// error rather than variation.
 const RELATIVE_TOLERANCE: f64 = 1e-12;
@@ -122,7 +127,9 @@ pub fn compute_adf_test(series: &[f64], lags: i32) -> Result<AdfTestResult, Stri
     }
     // One value is lost to differencing. What is left has to cover the lagged
     // differences, the level, the constant and one degree of freedom.
-    let max_lags = (length - 1 - MIN_OBSERVATIONS).min((length - 4) / 2);
+    let max_lags = (length - 1 - MIN_OBSERVATIONS)
+        .min((length - 4) / 2)
+        .min((MAX_REGRESSION_VALUES / length).saturating_sub(1));
     let lag_count = usize::try_from(lags)
         .ok()
         .filter(|count| *count <= max_lags)
@@ -323,6 +330,17 @@ mod unit_tests {
         assert!(error(50, i32::MAX).starts_with("Lags must be between 0 and 23"));
         assert!(compute_adf_test(&random_walk(50), 23).is_ok());
         assert!(compute_adf_test(&random_walk(25), 4).is_ok());
+    }
+
+    #[test]
+    fn test_adf_bounds_the_size_of_the_regression() {
+        // 100,000 values allow 50 columns, one of which is the level.
+        let series = random_walk(100_000);
+        assert_eq!(
+            compute_adf_test(&series, 40_000).unwrap_err(),
+            "Lags must be between 0 and 49 for 100000 values: got 40000"
+        );
+        assert!(compute_adf_test(&series, 10).is_ok());
     }
 
     #[test]
