@@ -1306,3 +1306,28 @@ pub fn pgq_rmt_spectrum(
 > {
     crate::covariance::rmt::pgquant_rmt_spectrum(query)
 }
+
+/// `pgq_` alias for [`crate::fixed_income::bond::pgquant_bond_price`].
+#[pg_extern(immutable, parallel_safe)]
+pub fn pgq_bond_price(face: f64, coupon_rate: f64, ytm: f64, years: f64, freq: i32) -> f64 {
+    crate::fixed_income::bond::pgquant_bond_price(face, coupon_rate, ytm, years, freq)
+}
+
+/// `pgq_` alias for [`crate::fixed_income::bond::pgquant_bond_duration`].
+#[pg_extern(immutable, parallel_safe)]
+pub fn pgq_bond_duration(
+    face: f64,
+    coupon_rate: f64,
+    ytm: f64,
+    years: f64,
+    freq: i32,
+) -> TableIterator<
+    'static,
+    (
+        name!(macaulay, f64),
+        name!(modified, f64),
+        name!(convexity, f64),
+    ),
+> {
+    crate::fixed_income::bond::pgquant_bond_duration(face, coupon_rate, ytm, years, freq)
+}
