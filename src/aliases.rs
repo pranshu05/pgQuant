@@ -1352,3 +1352,25 @@ pub fn pgq_bond_duration(
 > {
     crate::fixed_income::bond::pgquant_bond_duration(face, coupon_rate, ytm, years, freq)
 }
+
+#[pg_extern]
+pub fn pgq_ns_yield(tau: f64, beta0: f64, beta1: f64, beta2: f64, lambda: f64) -> f64 {
+    crate::fixed_income::yield_curve::pgquant_ns_yield(tau, beta0, beta1, beta2, lambda)
+}
+
+#[pg_extern]
+pub fn pgq_ns_fit(
+    maturities: Vec<f64>,
+    yields: Vec<f64>,
+) -> TableIterator<
+    'static,
+    (
+        name!(beta0, f64),
+        name!(beta1, f64),
+        name!(beta2, f64),
+        name!(lambda, f64),
+        name!(rmse, f64),
+    ),
+> {
+    crate::fixed_income::yield_curve::pgquant_ns_fit(maturities, yields)
+}

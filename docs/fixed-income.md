@@ -47,3 +47,29 @@ SELECT * FROM pgquant_bond_duration(1000, 0, 0.05, 5, 1);
 -- ----------+------------------+------------------
 --         5 | 4.76190476190476 | 27.2108843537415
 ```
+
+## Nelson-Siegel yield curve
+
+`pgquant_ns_fit(maturities, yields)` fits a Nelson-Siegel curve to observed
+(maturity, yield) pairs and returns one row with five columns: `beta0` (the
+long-run level), `beta1` (the slope), `beta2` (the curvature), `lambda` (the
+decay, in years) and `rmse` (the root mean squared fitting error, in yield
+units). Maturities are in years and yields are decimals, so `0.04` is 4%. At
+least four observations at four distinct maturities are required.
+
+`pgquant_ns_yield(tau, beta0, beta1, beta2, lambda)` evaluates the fitted curve
+at maturity `tau` years. At `tau = 0` the yield is `beta0 + beta1`; as `tau`
+grows it tends to `beta0`.
+
+```sql
+SELECT * FROM pgquant_ns_fit(
+    ARRAY[0.25, 0.5, 1, 2, 5, 10, 30],
+    ARRAY[0.047719, 0.045827, 0.042970, 0.039749, 0.037821, 0.038527, 0.039500]
+);
+--  beta0 | beta1 | beta2 | lambda |  rmse
+-- -------+-------+-------+--------+--------
+--   0.04 |  0.01 | -0.02 |    1.5 | ~0
+
+SELECT pgquant_ns_yield(5, 0.04, 0.01, -0.02, 1.5);  -- 0.037820...
+SELECT pgquant_ns_yield(0, 0.04, 0.01, -0.02, 1.5);  -- 0.05
+```
