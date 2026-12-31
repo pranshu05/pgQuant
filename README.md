@@ -60,7 +60,7 @@ pgQuant is a PostgreSQL extension written in Rust with `pgrx` that brings quanti
 - American call/put pricing with the Cox-Ross-Rubinstein binomial tree (`pgquant_binomial_american`).
 
 **Fixed income** ([docs/fixed-income.md](docs/fixed-income.md))
-- Fixed-coupon bond pricing (`pgquant_bond_price`) , Macaulay duration, modified duration and convexity (`pgquant_bond_duration`), and Nelson-Siegel yield curve fitting and evaluation (`pgquant_ns_fit`, `pgquant_ns_yield`).
+- Fixed-coupon bond pricing (`pgquant_bond_price`), Macaulay duration, modified duration and convexity (`pgquant_bond_duration`), and Nelson-Siegel yield curve fitting and evaluation (`pgquant_ns_fit`, `pgquant_ns_yield`).
 
 ## Installation
 
