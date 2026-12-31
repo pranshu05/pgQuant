@@ -3,6 +3,7 @@ pub mod drawdown;
 pub mod es_backtest;
 pub mod portfolio;
 pub mod ratios;
+pub mod rolling_ratios;
 pub mod rolling_var_es;
 pub mod var_backtest;
 pub mod var_es;

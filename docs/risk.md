@@ -195,6 +195,36 @@ Each output row's `date` identifies the last observation included in the rolling
   ```
   Symbols with fewer than `window` observations produce no rows at all.
 
+## Rolling Sharpe ratio
+
+### `pgquant_rolling_sharpe(query TEXT, window INTEGER DEFAULT 250, risk_free DOUBLE PRECISION DEFAULT 0.0, periods_per_year INTEGER DEFAULT 252)`
+
+Computes the annualized Sharpe ratio over a rolling window for each symbol.
+
+```sql
+SELECT *
+FROM pgquant_rolling_sharpe(
+    $$SELECT symbol, date, simple_return FROM rets$$,
+    250, 0.0, 252
+)
+ORDER BY symbol, date;
+```
+
+Returns `(symbol TEXT, date DATE, sharpe DOUBLE PRECISION)`.
+
+Each rolling value exactly matches the scalar `pgquant_sharpe` function applied to the same window.
+
+- Windows end at the output date, inclusive.
+- Results begin at the window-th observation.
+- Symbols with insufficient observations produce no rows.
+- Window size must be greater than one.
+- Periods per year must be positive.
+- Negative finite risk-free rates are accepted.
+- Non-finite returns and duplicate symbol/date pairs are rejected.
+- A constant-return window aborts the entire query with the scalar zero-standard-deviation error.
+
+Alias: `pgq_rolling_sharpe`.
+
 ## Backtesting a VaR model
 
 A VaR number is a forecast, and forecasts can be checked. The exception rate should be about `1 - confidence`: at 95%, roughly one day in twenty should breach the forecast.
