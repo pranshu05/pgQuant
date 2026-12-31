@@ -208,6 +208,54 @@ pub fn compute_factor_regression_hac(
     compute_factor_regression_impl(asset_returns, factor_returns, n_factors, Some(max_lag))
 }
 
+/// HAC factor regression with observations sorted by date.
+pub fn compute_factor_regression_hac_dated(
+    asset_returns: &[f64],
+    factor_returns: &[f64],
+    n_factors: i32,
+    max_lag: i32,
+    dates: &[pgrx::datum::Date],
+) -> Result<FactorRegressionResult, &'static str> {
+    let t = asset_returns.len();
+
+    if dates.len() != t {
+        return Err("Dates length must equal asset_returns length");
+    }
+
+    if n_factors < 1 {
+        return Err("Number of factors must be at least 1");
+    }
+
+    let k = n_factors as usize;
+    let expected_len = t
+        .checked_mul(k)
+        .ok_or("Factor matrix dimensions overflow")?;
+
+    if factor_returns.len() != expected_len {
+        return Err("Factor returns length must equal asset_returns.len() * n_factors");
+    }
+
+    let mut order: Vec<usize> = (0..t).collect();
+    order.sort_unstable_by_key(|&i| i32::from(dates[i]));
+
+    if order
+        .windows(2)
+        .any(|w| i32::from(dates[w[0]]) == i32::from(dates[w[1]]))
+    {
+        return Err("Duplicate dates are not allowed");
+    }
+
+    let mut sorted_assets = Vec::with_capacity(t);
+    let mut sorted_factors = Vec::with_capacity(expected_len);
+
+    for i in order {
+        sorted_assets.push(asset_returns[i]);
+        sorted_factors.extend_from_slice(&factor_returns[i * k..(i + 1) * k]);
+    }
+
+    compute_factor_regression_hac(&sorted_assets, &sorted_factors, n_factors, max_lag)
+}
+
 /// Bartlett-weighted HAC standard errors in normalized QR coordinates.
 ///
 /// Summing squared overlapping windows of the coefficient influence
@@ -632,6 +680,53 @@ pub fn pgquant_factor_regression_hac(
 > {
     let result = compute_factor_regression_hac(&asset_returns, &factor_returns, n_factors, max_lag)
         .unwrap_or_else(|e| pgrx::error!("{}", e));
+
+    Ok(TableIterator::new(result.terms.into_iter().map(|row| {
+        (
+            row.term,
+            row.estimate,
+            row.std_error,
+            row.t_stat,
+            row.p_value,
+        )
+    })))
+}
+
+/// Date-aware HAC regression overload.
+#[allow(clippy::type_complexity)]
+#[pg_extern(name = "pgquant_factor_regression_hac")]
+pub fn pgquant_factor_regression_hac_dated(
+    asset_returns: Vec<f64>,
+    factor_returns: Vec<f64>,
+    n_factors: i32,
+    max_lag: i32,
+    dates: Vec<Option<pgrx::datum::Date>>,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(term, String),
+            name!(estimate, f64),
+            name!(std_error, f64),
+            name!(t_stat, f64),
+            name!(p_value, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    let dates: Vec<pgrx::datum::Date> = dates
+        .into_iter()
+        .map(|date| date.unwrap_or_else(|| pgrx::error!("Dates array cannot contain NULL values")))
+        .collect();
+
+    let result = compute_factor_regression_hac_dated(
+        &asset_returns,
+        &factor_returns,
+        n_factors,
+        max_lag,
+        &dates,
+    )
+    .unwrap_or_else(|e| pgrx::error!("{}", e));
 
     Ok(TableIterator::new(result.terms.into_iter().map(|row| {
         (
@@ -1273,6 +1368,95 @@ mod tests {
     use super::*;
 
     #[pg_test]
+    fn pg_hac_dated_reverse() {
+        let valid = Spi::get_one::<bool>(
+            "SELECT abs(std_error - 1.1041297740950196) < 1e-10
+             FROM pgquant_factor_regression_hac(
+                 ARRAY[9,4,10,5,8,2,4,1]::double precision[],
+                 ARRAY[4,2,3,-2,2,1,1,3,0,-1,-1,2,-2,0,-3,1]::double precision[],
+                 2, 2,
+                 ARRAY(
+                     SELECT DATE '2026-01-01' + i
+                     FROM generate_series(7,0,-1) AS g(i)
+                 )
+             ) WHERE term = 'intercept'",
+        )
+        .unwrap()
+        .unwrap();
+
+        assert!(valid);
+    }
+
+    #[pg_test]
+    fn pg_hac_dated_alias() {
+        let valid = Spi::get_one::<bool>(
+            "SELECT abs(std_error - 1.1041297740950196) < 1e-10
+             FROM pgq_factor_regression_hac(
+                 ARRAY[1,4,2,8,5,10,4,9]::double precision[],
+                 ARRAY[-3,1,-2,0,-1,2,0,-1,1,3,2,1,3,-2,4,2]::double precision[],
+                 2, 2,
+                 ARRAY(
+                     SELECT DATE '2026-01-01' + i
+                     FROM generate_series(0,7) AS g(i)
+                 )
+             ) WHERE term = 'intercept'",
+        )
+        .unwrap()
+        .unwrap();
+
+        assert!(valid);
+    }
+
+    #[pg_test(error = "Duplicate dates are not allowed")]
+    fn pg_hac_dated_duplicate() {
+        Spi::run(
+            "SELECT * FROM pgquant_factor_regression_hac(
+                ARRAY[1,2,3,4]::double precision[],
+                ARRAY[2,1,4,3]::double precision[],
+                1, 1,
+                ARRAY[
+                    DATE '2026-01-01',
+                    DATE '2026-01-02',
+                    DATE '2026-01-03',
+                    DATE '2026-01-01'
+                ]
+            )",
+        )
+        .unwrap();
+    }
+
+    #[pg_test(error = "Dates array cannot contain NULL values")]
+    fn pg_hac_dated_null() {
+        Spi::run(
+            "SELECT * FROM pgquant_factor_regression_hac(
+                ARRAY[1,2,3,4]::double precision[],
+                ARRAY[2,1,4,3]::double precision[],
+                1, 1,
+                ARRAY[
+                    DATE '2026-01-01',
+                    NULL::date,
+                    DATE '2026-01-03',
+                    DATE '2026-01-04'
+                ]
+            )",
+        )
+        .unwrap();
+    }
+
+    #[pg_test(error = "Dates length must equal asset_returns length")]
+    fn pg_hac_dated_length() {
+        Spi::run(
+            "SELECT * FROM pgquant_factor_regression_hac(
+                ARRAY[1,2,3,4]::double precision[],
+                ARRAY[2,1,4,3]::double precision[],
+                1, 1,
+                ARRAY[DATE '2026-01-01']
+            )",
+        )
+        .unwrap();
+    }
+
+    #[pg_test]
     fn pg_hac_reference() {
         let valid = Spi::get_one::<bool>(
             "SELECT abs(std_error - 1.1041297740950196) < 1e-10
@@ -1517,5 +1701,87 @@ mod tests {
     #[pg_test(error = "Asset returns array cannot contain NaN or infinite values")]
     fn test_pg_factor_regression_nan_errors() {
         let _ = pgquant_factor_regression(vec![0.01, f64::NAN, 0.03], vec![0.01, 0.02, 0.03], 1);
+    }
+}
+
+#[cfg(test)]
+mod hac_date_order_tests {
+    use super::*;
+    use pgrx::datum::Date;
+
+    const ASSETS: [f64; 8] = [1., 4., 2., 8., 5., 10., 4., 9.];
+
+    const FACTORS: [f64; 16] = [
+        -3., 1., -2., 0., -1., 2., 0., -1., 1., 3., 2., 1., 3., -2., 4., 2.,
+    ];
+
+    fn dates() -> Vec<Date> {
+        (0..8).map(|i| Date::try_from(i).unwrap()).collect()
+    }
+
+    fn reorder(order: &[usize]) -> (Vec<f64>, Vec<f64>, Vec<Date>) {
+        let original_dates = dates();
+        let mut assets = Vec::new();
+        let mut factors = Vec::new();
+        let mut reordered_dates = Vec::new();
+
+        for &i in order {
+            assets.push(ASSETS[i]);
+            factors.extend_from_slice(&FACTORS[i * 2..i * 2 + 2]);
+            reordered_dates.push(original_dates[i]);
+        }
+
+        (assets, factors, reordered_dates)
+    }
+
+    #[test]
+    fn hac_positional_reference() {
+        let original = compute_factor_regression_hac(&ASSETS, &FACTORS, 2, 2).unwrap();
+
+        let (a, f, _) = reorder(&[6, 5, 7, 2, 3, 4, 0, 1]);
+        let shuffled = compute_factor_regression_hac(&a, &f, 2, 2).unwrap();
+
+        for (term, expected) in original.terms.iter().zip([1.1041, 0.1931, 0.8651]) {
+            assert!((term.std_error - expected).abs() < 5.1e-5);
+        }
+
+        for (term, expected) in shuffled.terms.iter().zip([0.8690, 0.2406, 0.8843]) {
+            assert!((term.std_error - expected).abs() < 5.1e-5);
+        }
+    }
+
+    #[test]
+    fn hac_dated_reverse_and_shuffle() {
+        let expected = compute_factor_regression_hac(&ASSETS, &FACTORS, 2, 2).unwrap();
+
+        for order in [[7, 6, 5, 4, 3, 2, 1, 0], [6, 5, 7, 2, 3, 4, 0, 1]] {
+            let (a, f, d) = reorder(&order);
+
+            let actual = compute_factor_regression_hac_dated(&a, &f, 2, 2, &d).unwrap();
+
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn hac_dated_duplicate_dates() {
+        let mut d = dates();
+        d[7] = d[0];
+
+        assert_eq!(
+            compute_factor_regression_hac_dated(&ASSETS, &FACTORS, 2, 2, &d).unwrap_err(),
+            "Duplicate dates are not allowed"
+        );
+    }
+
+    #[test]
+    fn hac_dated_invalid_dimensions() {
+        let d = dates();
+
+        assert!(compute_factor_regression_hac_dated(&ASSETS, &FACTORS, 2, 2, &d[..7]).is_err());
+
+        assert!(compute_factor_regression_hac_dated(&ASSETS, &FACTORS[..15], 2, 2, &d).is_err());
+
+        assert!(compute_factor_regression_hac_dated(&ASSETS, &FACTORS, 0, 2, &d).is_err());
     }
 }

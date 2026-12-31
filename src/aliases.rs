@@ -751,6 +751,37 @@ pub fn pgq_factor_regression_hac(
     )
 }
 
+/// Date-aware HAC regression overload.
+#[allow(clippy::type_complexity)]
+#[pg_extern(name = "pgq_factor_regression_hac")]
+pub fn pgq_factor_regression_hac_dated(
+    asset_returns: Vec<f64>,
+    factor_returns: Vec<f64>,
+    n_factors: i32,
+    max_lag: i32,
+    dates: Vec<Option<pgrx::datum::Date>>,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(term, String),
+            name!(estimate, f64),
+            name!(std_error, f64),
+            name!(t_stat, f64),
+            name!(p_value, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::factors::regression::pgquant_factor_regression_hac_dated(
+        asset_returns,
+        factor_returns,
+        n_factors,
+        max_lag,
+        dates,
+    )
+}
+
 /// `pgq_` alias for [`crate::factors::regression::pgquant_factor_regression_stats`].
 #[allow(clippy::type_complexity)]
 #[pg_extern]
