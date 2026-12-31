@@ -23,6 +23,167 @@ pub struct FactorRegressionResult {
     pub residual_std_error: f64,
 }
 
+// Determine a binary exponent without squaring the input.
+fn binary_exponent(value: f64) -> i32 {
+    let bits = value.abs().to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as i32;
+
+    if exponent != 0 {
+        exponent - 1023
+    } else if bits == 0 {
+        0
+    } else {
+        63 - bits.leading_zeros() as i32 - 1074
+    }
+}
+
+// Apply binary scaling in bounded steps.
+fn scale_pow2(mut value: f64, mut exponent: i32) -> f64 {
+    if (-512..=512).contains(&exponent) {
+        return value * f64::from_bits(((exponent + 1023) as u64) << 52);
+    }
+
+    while exponent > 512 {
+        value *= 2.0_f64.powi(512);
+        exponent -= 512;
+    }
+
+    while exponent < -512 {
+        value *= 2.0_f64.powi(-512);
+        exponent += 512;
+    }
+
+    value * 2.0_f64.powi(exponent)
+}
+
+// Represent a finite binary64 value exactly as an integer
+// significand multiplied by an integral power of two.
+fn exact_dyadic(value: f64) -> (i128, i32) {
+    if value == 0.0 {
+        return (0, 0);
+    }
+
+    let bits = value.to_bits();
+    let raw_exp = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1_u64 << 52) - 1);
+
+    let (mut significand, mut exponent) = if raw_exp == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1_u64 << 52), raw_exp - 1075)
+    };
+
+    let trailing = significand.trailing_zeros();
+
+    significand >>= trailing;
+    exponent += trailing as i32;
+
+    let signed = if value.is_sign_negative() {
+        -(significand as i128)
+    } else {
+        significand as i128
+    };
+
+    (signed, exponent)
+}
+
+// Refuse certification whenever the bounded integer arithmetic
+// cannot represent an exact product or aligned sum.
+fn exact_zero_sum(terms: &[(i128, i32)]) -> Option<bool> {
+    let minimum = terms
+        .iter()
+        .filter(|(m, _)| *m != 0)
+        .map(|(_, e)| *e)
+        .min()
+        .unwrap_or(0);
+
+    let mut total = 0_i128;
+
+    for &(m, e) in terms {
+        if m == 0 {
+            continue;
+        }
+
+        let shift = u32::try_from(e - minimum).ok()?;
+
+        if shift >= 127 {
+            return None;
+        }
+
+        let aligned = m.checked_mul(1_i128 << shift)?;
+        total = total.checked_add(aligned)?;
+    }
+
+    Some(total == 0)
+}
+
+fn exact_fit_certificate(response: &[f64], factors: &[f64], coefficients: &[f64]) -> Option<bool> {
+    if coefficients.iter().any(|v| !v.is_finite()) {
+        return Some(false);
+    }
+
+    let k = coefficients.len() - 1;
+    let intercept = exact_dyadic(coefficients[0]);
+
+    for (row, &target) in response.iter().enumerate() {
+        let mut terms = Vec::with_capacity(k + 2);
+
+        terms.push(intercept);
+
+        for j in 0..k {
+            let (a, ae) = exact_dyadic(factors[row * k + j]);
+            let (b, be) = exact_dyadic(coefficients[j + 1]);
+
+            terms.push((a.checked_mul(b)?, ae + be));
+        }
+
+        let (m, e) = exact_dyadic(target);
+        terms.push((-m, e));
+
+        if !exact_zero_sum(&terms)? {
+            return Some(false);
+        }
+    }
+
+    Some(true)
+}
+
+fn certified_result(estimates: Vec<f64>, n_obs: i32) -> FactorRegressionResult {
+    let terms = estimates
+        .into_iter()
+        .enumerate()
+        .map(|(j, estimate)| {
+            let (t_stat, p_value) = if estimate == 0.0 {
+                (f64::NAN, f64::NAN)
+            } else if estimate > 0.0 {
+                (f64::INFINITY, 0.0)
+            } else {
+                (f64::NEG_INFINITY, 0.0)
+            };
+
+            FactorRegressionTerm {
+                term: if j == 0 {
+                    "intercept".to_string()
+                } else {
+                    format!("factor_{j}")
+                },
+                estimate,
+                std_error: 0.0,
+                t_stat,
+                p_value,
+            }
+        })
+        .collect();
+
+    FactorRegressionResult {
+        terms,
+        n_obs,
+        r_squared: 1.0,
+        adj_r_squared: 1.0,
+        residual_std_error: 0.0,
+    }
+}
+
 /// Standalone mathematical computation for OLS factor regression with an
 /// intercept: `y = alpha + X * beta + eps`.
 ///
@@ -59,15 +220,65 @@ pub fn compute_factor_regression(
     }
 
     let p = k + 1;
+
     let mut x = DMatrix::<f64>::zeros(t, p);
-    for row in 0..t {
-        x[(row, 0)] = 1.0;
-        let row_offset = row * k;
-        for col in 0..k {
-            x[(row, col + 1)] = factor_returns[row_offset + col];
+    let mut exponents = vec![0; p];
+
+    x.column_mut(0).fill(1.0);
+
+    let mut column_maxima = vec![0.0_f64; k];
+
+    for row in factor_returns.chunks_exact(k) {
+        for (maximum, &value) in column_maxima.iter_mut().zip(row) {
+            *maximum = maximum.max(value.abs());
         }
     }
-    let y = DVector::from_column_slice(asset_returns);
+
+    for (j, column_exp) in exponents.iter_mut().enumerate().skip(1) {
+        let offset = j - 1;
+
+        let maximum = column_maxima[offset];
+
+        let exponent = binary_exponent(maximum);
+        *column_exp = exponent;
+
+        let shift = -exponent;
+        let mut column = x.column_mut(j);
+
+        // Cache an exactly representable power of two.
+        if (-1022..=1023).contains(&shift) {
+            let multiplier = f64::from_bits(((shift + 1023) as u64) << 52);
+
+            for (dst, &value) in column
+                .iter_mut()
+                .zip(factor_returns.iter().skip(offset).step_by(k))
+            {
+                *dst = value * multiplier;
+            }
+        } else {
+            // Preserve the bounded-step path for extreme
+            // binary exponents, including subnormal inputs.
+            for (dst, &value) in column
+                .iter_mut()
+                .zip(factor_returns.iter().skip(offset).step_by(k))
+            {
+                *dst = scale_pow2(value, shift);
+            }
+        }
+    }
+
+    let response_max = asset_returns.iter().fold(0.0_f64, |a, &v| a.max(v.abs()));
+
+    let response_exp = binary_exponent(response_max);
+    let shift = -response_exp;
+
+    let y = if (-1022..=1023).contains(&shift) {
+        let multiplier = f64::from_bits(((shift + 1023) as u64) << 52);
+
+        DVector::from_iterator(t, asset_returns.iter().map(|&v| v * multiplier))
+    } else {
+        DVector::from_iterator(t, asset_returns.iter().map(|&v| scale_pow2(v, shift)))
+    };
 
     // Solve via thin QR decomposition to avoid squaring the condition number
     // of X while obtaining (X'X)^-1 = R^-1 (R^-1)^T.
@@ -82,14 +293,96 @@ pub fn compute_factor_regression(
         }
     }
 
+    // An exactly constant response has a unique constant
+    // fitted value once full column rank has been established.
+    if asset_returns.iter().all(|&v| v == asset_returns[0]) {
+        let mut terms = Vec::with_capacity(p);
+
+        for j in 0..p {
+            let estimate = if j == 0 { asset_returns[0] } else { 0.0 };
+
+            let (t_stat, p_value) = if estimate == 0.0 {
+                (f64::NAN, f64::NAN)
+            } else if estimate > 0.0 {
+                (f64::INFINITY, 0.0)
+            } else {
+                (f64::NEG_INFINITY, 0.0)
+            };
+
+            terms.push(FactorRegressionTerm {
+                term: if j == 0 {
+                    "intercept".to_string()
+                } else {
+                    format!("factor_{}", j)
+                },
+                estimate,
+                std_error: 0.0,
+                t_stat,
+                p_value,
+            });
+        }
+
+        return Ok(FactorRegressionResult {
+            terms,
+            n_obs,
+            r_squared: 1.0,
+            adj_r_squared: 1.0,
+            residual_std_error: 0.0,
+        });
+    }
+
     let qty = q.tr_mul(&y);
+
     let beta = r
         .solve_upper_triangular(&qty)
         .ok_or("Factor matrix is singular or collinear; regression is not identified")?;
+
+    // Near the minimum normal exponent, even ordinary rounding
+    // errors can become subnormal after restoring the response scale.
+    // Attempt recovery only when the original observations admit
+    // an exactly certified fit.
+    if response_exp <= -970 {
+        let estimates: Vec<f64> = (0..p)
+            .map(|j| scale_pow2(beta[j], response_exp - exponents[j]))
+            .collect();
+
+        if exact_fit_certificate(asset_returns, factor_returns, &estimates) == Some(true) {
+            return Ok(certified_result(estimates, n_obs));
+        }
+
+        // For a single factor, obtain a second candidate
+        // from the two most separated normalized observations.
+        if k == 1 {
+            let lo = (0..t)
+                .min_by(|&a, &b| x[(a, 1)].total_cmp(&x[(b, 1)]))
+                .unwrap();
+
+            let hi = (0..t)
+                .max_by(|&a, &b| x[(a, 1)].total_cmp(&x[(b, 1)]))
+                .unwrap();
+
+            let dx = x[(hi, 1)] - x[(lo, 1)];
+
+            if dx > 0.0 {
+                let slope = (y[hi] - y[lo]) / dx;
+
+                let intercept = (-slope).mul_add(x[(lo, 1)], y[lo]);
+
+                let estimates = vec![
+                    scale_pow2(intercept, response_exp),
+                    scale_pow2(slope, response_exp - exponents[1]),
+                ];
+
+                if exact_fit_certificate(asset_returns, factor_returns, &estimates) == Some(true) {
+                    return Ok(certified_result(estimates, n_obs));
+                }
+            }
+        }
+    }
+
     let r_inv = r
         .solve_upper_triangular(&DMatrix::identity(p, p))
         .ok_or("Factor matrix is singular or collinear; regression is not identified")?;
-    let xtx_inv = &r_inv * r_inv.transpose();
 
     let residuals = &y - (&x * &beta);
     let rss = residuals.dot(&residuals);
@@ -105,7 +398,16 @@ pub fn compute_factor_regression(
 
     let dof = (t - p) as f64;
     let sigma2 = (rss / dof).max(0.0);
+
     let residual_std_error = sigma2.sqrt();
+
+    let scaled_residual_std_error = scale_pow2(residual_std_error, response_exp);
+
+    if !scaled_residual_std_error.is_finite()
+        || (residual_std_error != 0.0 && scaled_residual_std_error == 0.0)
+    {
+        return Err("Regression result exceeds representable range");
+    }
 
     let (r_squared, adj_r_squared) = if tss == 0.0 {
         if rss <= 1e-24 {
@@ -130,7 +432,13 @@ pub fn compute_factor_regression(
             format!("factor_{}", j)
         };
         let estimate = beta[j];
-        let std_error = (sigma2 * xtx_inv[(j, j)]).max(0.0).sqrt();
+
+        let std_error = residual_std_error * r_inv.row(j).norm();
+
+        if !estimate.is_finite() || !std_error.is_finite() {
+            return Err("Regression inference exceeds representable range");
+        }
+
         let (t_stat, p_value) = if std_error == 0.0 {
             if estimate == 0.0 {
                 (f64::NAN, f64::NAN)
@@ -141,9 +449,31 @@ pub fn compute_factor_regression(
             }
         } else {
             let t_val = estimate / std_error;
-            let p_val = (2.0 * t_dist.sf(t_val.abs())).clamp(0.0, 1.0);
+
+            let p_val = if t_val.is_infinite() {
+                0.0
+            } else {
+                (2.0 * t_dist.sf(t_val.abs())).clamp(0.0, 1.0)
+            };
+
             (t_val, p_val)
         };
+
+        let exponent = response_exp - exponents[j];
+
+        let scaled_estimate = scale_pow2(estimate, exponent);
+        let scaled_error = scale_pow2(std_error, exponent);
+
+        if !scaled_estimate.is_finite()
+            || !scaled_error.is_finite()
+            || (estimate != 0.0 && scaled_estimate == 0.0)
+            || (std_error != 0.0 && scaled_error == 0.0)
+        {
+            return Err("Regression result exceeds representable range");
+        }
+
+        let estimate = scaled_estimate;
+        let std_error = scaled_error;
 
         terms.push(FactorRegressionTerm {
             term,
@@ -159,7 +489,7 @@ pub fn compute_factor_regression(
         n_obs,
         r_squared,
         adj_r_squared,
-        residual_std_error,
+        residual_std_error: scaled_residual_std_error,
     })
 }
 
@@ -235,6 +565,318 @@ pub fn pgquant_factor_regression_stats(
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    fn issue201_assert_close(actual: f64, expected: f64) {
+        assert!(actual.is_finite(), "Nonfinite result: {actual}");
+        assert!(
+            (actual - expected).abs() <= 1e-10 * expected.abs().max(1.0),
+            "Actual: {actual}, expected: {expected}"
+        );
+    }
+
+    fn issue201_scaled_reference(x_scale: f64, y_scale: f64) {
+        let x = [-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0];
+        let e = [1.0, -2.0, 1.0, 0.0, 1.0, -2.0, 1.0];
+
+        let factors: Vec<f64> = x.iter().map(|&v| v * x_scale).collect();
+
+        let response: Vec<f64> = x
+            .iter()
+            .zip(e.iter())
+            .map(|(&v, &r)| (2.0 + 3.0 * v + r) * y_scale)
+            .collect();
+
+        let result = compute_factor_regression(&response, &factors, 1).unwrap();
+
+        let residual_se = (12.0_f64 / 5.0).sqrt();
+        let intercept_se = residual_se / 7.0_f64.sqrt();
+        let slope_se = residual_se / 28.0_f64.sqrt();
+        let r_squared = 252.0 / 264.0;
+
+        assert_eq!(result.n_obs, 7);
+        assert_eq!(result.terms.len(), 2);
+
+        issue201_assert_close(result.terms[0].estimate / y_scale, 2.0);
+
+        issue201_assert_close(result.terms[1].estimate * x_scale / y_scale, 3.0);
+
+        issue201_assert_close(result.terms[0].std_error / y_scale, intercept_se);
+
+        issue201_assert_close(result.terms[1].std_error * x_scale / y_scale, slope_se);
+
+        issue201_assert_close(result.terms[0].t_stat, 2.0 / intercept_se);
+
+        issue201_assert_close(result.terms[1].t_stat, 3.0 / slope_se);
+
+        issue201_assert_close(result.r_squared, r_squared);
+
+        issue201_assert_close(result.adj_r_squared, 1.0 - (1.0 - r_squared) * 6.0 / 5.0);
+
+        issue201_assert_close(result.residual_std_error / y_scale, residual_se);
+    }
+
+    #[test]
+    fn issue201_constant_decimal_response() {
+        let factors: Vec<f64> = (0..10).map(|i| i as f64 - 4.5).collect();
+
+        let result = compute_factor_regression(&[0.1; 10], &factors, 1).unwrap();
+
+        assert_eq!(result.terms[0].estimate, 0.1);
+        assert_eq!(result.terms[1].estimate, 0.0);
+        assert_eq!(result.r_squared, 1.0);
+        assert_eq!(result.adj_r_squared, 1.0);
+        assert_eq!(result.residual_std_error, 0.0);
+        assert_eq!(result.terms[0].std_error, 0.0);
+        assert_eq!(result.terms[1].std_error, 0.0);
+    }
+
+    #[test]
+    fn issue201_ordinary_reference_control() {
+        issue201_scaled_reference(1.0, 1.0);
+    }
+
+    #[test]
+    fn issue201_large_response_scale() {
+        issue201_scaled_reference(1.0, 1e200);
+    }
+
+    #[test]
+    fn issue201_small_response_scale() {
+        issue201_scaled_reference(1.0, 1e-200);
+    }
+
+    #[test]
+    fn issue201_large_factor_scale() {
+        issue201_scaled_reference(1e200, 1.0);
+    }
+
+    #[test]
+    fn issue201_small_factor_scale() {
+        issue201_scaled_reference(1e-200, 1.0);
+    }
+
+    #[test]
+    fn issue201_unrepresentable_residual_error() {
+        let m = f64::MAX;
+
+        let result = compute_factor_regression(&[m, -m, m, -m], &[-1.0, -1.0, 1.0, 1.0], 1);
+
+        assert!(
+            result.is_err(),
+            "Unrepresentable residual standard error must return an error"
+        );
+    }
+
+    #[test]
+    fn issue201_constant_response_preserves_rank_validation() {
+        let result = compute_factor_regression(&[0.1; 10], &[0.5; 10], 1);
+
+        assert_eq!(
+            result.unwrap_err(),
+            "Factor matrix is singular or collinear; regression is not identified"
+        );
+    }
+
+    #[test]
+    fn issue201_multifactor_extreme_mixed_scales() {
+        let expected_p = [
+            0.006566271827563007,
+            0.001114437541507422,
+            0.00029114225193906064,
+        ];
+
+        for (sx, sz) in [
+            (1.0, 1.0),
+            (1e-300, 1e300),
+            (1e300, 1e-300),
+            (1e-200, 1e200),
+            (1e200, 1e-200),
+        ] {
+            let mut factors = Vec::new();
+            let mut response = Vec::new();
+
+            for i in 0..8 {
+                let x = if i & 1 == 0 { 1.0 } else { -1.0 };
+                let z = if i & 2 == 0 { 1.0 } else { -1.0 };
+                let e = if i & 4 == 0 { 1.0 } else { -1.0 };
+
+                factors.push(x * sx);
+                factors.push(z * sz);
+                response.push(2.0 + 3.0 * x - 4.0 * z + e);
+            }
+
+            let r = compute_factor_regression(&response, &factors, 2).unwrap();
+
+            let se = 0.2_f64.sqrt();
+
+            assert_eq!(r.n_obs, 8);
+            assert_eq!(r.terms.len(), 3);
+
+            for j in 0..3 {
+                let scale = [1.0, sx, sz][j];
+                let coefficient = [2.0, 3.0, -4.0][j];
+
+                issue201_assert_close(r.terms[j].estimate * scale, coefficient);
+
+                issue201_assert_close(r.terms[j].std_error * scale, se);
+
+                issue201_assert_close(r.terms[j].t_stat, coefficient / se);
+
+                assert!(
+                    (r.terms[j].p_value - expected_p[j]).abs() <= 1e-9 * expected_p[j],
+                    "Unexpected p-value: {}",
+                    r.terms[j].p_value
+                );
+            }
+
+            issue201_assert_close(r.r_squared, 25.0 / 26.0);
+
+            issue201_assert_close(r.adj_r_squared, 1.0 - (1.0 / 26.0) * 7.0 / 5.0);
+
+            issue201_assert_close(r.residual_std_error, (8.0_f64 / 5.0).sqrt());
+        }
+    }
+
+    #[test]
+    fn issue201_scaled_collinearity_is_rejected() {
+        let x = [-3.0, -2.0, -1.0, 1.0, 2.0, 3.0];
+
+        let mut factors = Vec::new();
+
+        for &v in &x {
+            factors.push(v * 1e-200);
+            factors.push(v * 1e200);
+        }
+
+        let r = compute_factor_regression(&x, &factors, 2);
+
+        assert_eq!(
+            r.unwrap_err(),
+            "Factor matrix is singular or collinear; regression is not identified"
+        );
+    }
+
+    #[test]
+    fn issue201_constant_response_extreme_values() {
+        let x = [-2.0, -1.0, 0.0, 1.0, 2.0];
+
+        for value in [
+            0.0,
+            0.1,
+            -0.1,
+            f64::MAX,
+            -f64::MAX,
+            f64::from_bits(1),
+            -f64::from_bits(1),
+        ] {
+            let r = compute_factor_regression(&[value; 5], &x, 1).unwrap();
+
+            assert_eq!(r.terms[0].estimate, value);
+            assert_eq!(r.terms[1].estimate, 0.0);
+            assert_eq!(r.terms[0].std_error, 0.0);
+            assert_eq!(r.terms[1].std_error, 0.0);
+            assert_eq!(r.residual_std_error, 0.0);
+            assert_eq!(r.r_squared, 1.0);
+            assert_eq!(r.adj_r_squared, 1.0);
+
+            assert!(r.terms[1].t_stat.is_nan());
+            assert!(r.terms[1].p_value.is_nan());
+
+            if value == 0.0 {
+                assert!(r.terms[0].t_stat.is_nan());
+                assert!(r.terms[0].p_value.is_nan());
+            } else {
+                assert_eq!(
+                    r.terms[0].t_stat,
+                    if value > 0.0 {
+                        f64::INFINITY
+                    } else {
+                        f64::NEG_INFINITY
+                    }
+                );
+
+                assert_eq!(r.terms[0].p_value, 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn issue201_certified_subnormal_exact_fits() {
+        let x = [-3.0, -2.0, -1.0, 1.0, 2.0, 3.0];
+
+        for bits in [1_u64, 2, 16, 1024, 1 << 40, 1 << 52] {
+            let scale = f64::from_bits(bits);
+
+            for (a, b) in [(0.0, 1.0), (2.0, -1.0)] {
+                let y: Vec<f64> = x.iter().map(|&v| (a + b * v) * scale).collect();
+
+                let r = compute_factor_regression(&y, &x, 1).unwrap();
+
+                assert_eq!(r.terms[0].estimate, a * scale);
+                assert_eq!(r.terms[1].estimate, b * scale);
+                assert_eq!(r.residual_std_error, 0.0);
+                assert_eq!(r.r_squared, 1.0);
+                assert_eq!(r.adj_r_squared, 1.0);
+
+                for term in &r.terms {
+                    assert_eq!(term.std_error, 0.0);
+
+                    if term.estimate == 0.0 {
+                        assert!(term.t_stat.is_nan());
+                        assert!(term.p_value.is_nan());
+                    } else {
+                        let expected = if term.estimate > 0.0 {
+                            f64::INFINITY
+                        } else {
+                            f64::NEG_INFINITY
+                        };
+
+                        assert_eq!(term.t_stat, expected);
+                        assert_eq!(term.p_value, 0.0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn issue201_noisy_subnormal_is_not_certified() {
+        let x = [-3.0, -2.0, -1.0, 1.0, 2.0, 3.0];
+
+        for bits in [1_u64, 2, 16, 1024, 1 << 40, 1 << 52] {
+            let scale = f64::from_bits(bits);
+
+            let y: Vec<f64> = [-2.0, -3.0, -1.0, 1.0, 1.0, 4.0]
+                .iter()
+                .map(|&v| v * scale)
+                .collect();
+
+            match compute_factor_regression(&y, &x, 1) {
+                Ok(r) => {
+                    issue201_assert_close(r.r_squared, 0.875);
+                    assert!(r.residual_std_error > 0.0);
+                }
+                Err(e) => {
+                    assert_eq!(e, "Regression result exceeds representable range");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn issue201_certificate_rejects_rounded_products() {
+        let v = 1.0 + f64::EPSILON;
+        let rounded_product = v * v;
+
+        assert_eq!(
+            exact_fit_certificate(&[rounded_product], &[v], &[0.0, v],),
+            Some(false),
+        );
+
+        assert_eq!(exact_zero_sum(&[(i128::MAX, 0), (1, 0)]), None,);
+
+        assert_eq!(exact_zero_sum(&[(1, 127), (-1, 0)]), None,);
+    }
 
     #[test]
     fn test_exact_fit_two_factors() {
@@ -413,6 +1055,52 @@ mod unit_tests {
 #[pg_schema]
 mod tests {
     use super::*;
+
+    #[pg_test]
+    fn pg_issue201_constant_response_statistics() {
+        let valid = Spi::get_one::<bool>(
+            "SELECT n_obs = 10
+                AND r_squared = 1.0
+                AND adj_r_squared = 1.0
+                AND residual_std_error = 0.0
+             FROM pgquant_factor_regression_stats(
+                array_fill(0.1::double precision, ARRAY[10]),
+                ARRAY(
+                    SELECT i::double precision - 4.5
+                    FROM generate_series(0, 9) AS g(i)
+                    ORDER BY i
+                ),
+                1
+             )",
+        )
+        .unwrap()
+        .unwrap();
+
+        assert!(valid);
+    }
+
+    #[pg_test]
+    fn pg_issue201_large_response_statistics() {
+        let valid = Spi::get_one::<bool>(
+            "SELECT abs(r_squared - 252.0 / 264.0) < 1e-12
+                AND abs(
+                    residual_std_error / 1e200
+                    - sqrt(12.0::double precision / 5.0)
+                ) < 1e-10
+             FROM pgquant_factor_regression_stats(
+                 ARRAY[
+                     -6e200, -6e200, 0, 2e200,
+                     6e200, 6e200, 12e200
+                 ]::double precision[],
+                 ARRAY[-3,-2,-1,0,1,2,3]::double precision[],
+                 1
+             )",
+        )
+        .unwrap()
+        .unwrap();
+
+        assert!(valid);
+    }
 
     #[pg_test]
     fn test_pg_factor_regression_temp_table() {
