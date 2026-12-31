@@ -394,10 +394,15 @@ FROM (SELECT array_agg(simple_return ORDER BY date) AS r FROM rets) t;
 per-period return series:
 
 ```sql
-SELECT * FROM pgquant_kelly_fraction(ARRAY[0.21, 0.01, -0.19]::float8[], 0.0);
+SELECT round(full_kelly::numeric, 4) AS full_kelly,
+       round(half_kelly::numeric, 4) AS half_kelly
+FROM pgquant_kelly_fraction(ARRAY[0.21, 0.01, -0.19]::float8[], 0.0);
 -- full_kelly | half_kelly
---       0.25 |      0.125
+--     0.2500 |     0.1250
 ```
+
+The unrounded values print as `0.2500000000000002` and `0.1250000000000001`,
+because the mean carries rounding dust; the figures are exact only up to that.
 
 `full_kelly = (mean(returns) - risk_free) / var_samp(returns)`, using sample
 variance with an `n - 1` denominator to match `pgquant_sharpe`, and

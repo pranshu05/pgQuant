@@ -25,6 +25,7 @@ pgQuant is a PostgreSQL extension written in Rust with `pgrx` that brings quanti
 - Gaussian VaR and ES of a portfolio from its weights and a covariance matrix (`pgquant_portfolio_var_es`).
 - Rolling VaR and ES over a window (`pgquant_rolling_var_es`) and backtesting for VaR (`pgquant_var_backtest`) and ES (`pgquant_es_backtest`).
 - Drawdown and risk-adjusted ratios: `pgquant_max_drawdown`, `pgquant_drawdown_stats`, `pgquant_calmar`, `pgquant_sharpe`, `pgquant_sortino`, `pgquant_alpha`, `pgquant_beta`, `pgquant_tracking_error`, `pgquant_information_ratio`.
+- Growth-optimal position sizing from a return series (`pgquant_kelly_fraction`).
 
 **Volatility** ([docs/volatility.md](docs/volatility.md))
 - Rolling volatility with a configurable window (`pgquant_rolling_vol`).
