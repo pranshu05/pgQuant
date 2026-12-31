@@ -66,7 +66,14 @@ Mean-variance is only as good as its expected returns, and raw forecasts produce
 
 The market equilibrium is `Pi = risk_aversion * Sigma * market_weights`: the returns that would make the market portfolio optimal. Views are rows of a `K x N` picking matrix `P` with expected values `Q`, and each view carries an uncertainty in `Omega`. The posterior blends the two:
 
-`E[R] = [(tau*Sigma)^-1 + P^T Omega^-1 P]^-1 * [(tau*Sigma)^-1 Pi + P^T Omega^-1 Q]`
+Let `A = tau * Sigma` and `S = P * A * P^T + Omega`.
+
+- Posterior mean: `E[R] = Pi + A * P^T * S^-1 * (Q - P * Pi)`
+- Posterior predictive covariance: `Sigma_p = Sigma + A - A * P^T * S^-1 * P * A`
+
+The covariance form supports singular prior covariance matrices when the innovation covariance `S` is positive definite. The implementation solves a linear system rather than explicitly forming an inverse.
+
+For no views, the result is `Pi` and `Sigma + A`. A singular or non-positive-definite innovation covariance is rejected.
 
 `tau` scales how much the prior is trusted relative to the views; `0.05` is the conventional starting point.
 

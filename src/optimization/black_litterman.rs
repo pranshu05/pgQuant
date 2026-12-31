@@ -4,10 +4,15 @@ use pgrx::prelude::*;
 
 /// Calculates the Black-Litterman posterior expected returns and covariance matrix.
 ///
-/// Formulation:
+/// Covariance-form conditioning:
 /// Pi = risk_aversion * Cov * market_weights
-/// E[R] = [(\tau \Sigma)^{-1} + P^T \Omega^{-1} P]^{-1} [(\tau \Sigma)^{-1} \Pi + P^T \Omega^{-1} Q]
-/// \Sigma_p = \Sigma + [(\tau \Sigma)^{-1} + P^T \Omega^{-1} P]^{-1}
+/// A = tau * Cov
+/// S = P * A * P^T + Omega
+/// E[R] = Pi + A * P^T * S^-1 * (Q - P * Pi)
+/// Sigma_p = Cov + A - A * P^T * S^-1 * P * A
+///
+/// Supports singular prior covariance when S is positive definite.
+/// With no views, returns Pi and Cov + A.
 ///
 /// # Arguments
 /// * `market_weights` - Array of market capitalization weights (length N).
@@ -22,12 +27,6 @@ use pgrx::prelude::*;
 /// A composite type containing `(expected_returns, posterior_cov_matrix)`.
 /// We will implement this as returning `(Vec<f64>, Vec<f64>)` directly via pgrx.
 ///
-/// Standalone mathematical computation for Black-Litterman model.
-///
-/// Implements:
-/// - Prior: \(\Pi = \delta \Sigma w_{mkt}\)
-/// - Posterior Mean: \(E[R] = [(\tau \Sigma)^{-1} + P^T \Omega^{-1} P]^{-1} [(\tau \Sigma)^{-1} \Pi + P^T \Omega^{-1} Q]\)
-/// - Posterior Covariance: \(M = [(\tau \Sigma)^{-1} + P^T \Omega^{-1} P]^{-1}\), \(\Sigma_p = \Sigma + M\)
 pub fn compute_black_litterman(
     market_weights: &[f64],
     cov_matrix: &[f64],
@@ -93,45 +92,28 @@ pub fn compute_black_litterman(
     // tau_cov = tau * Cov
     let tau_cov = tau * &cov;
 
-    // We need (tau * Cov)^{-1}
-    let tau_cov_inv = tau_cov
-        .clone()
-        .cholesky()
-        .map(|c| c.inverse())
-        .or_else(|| tau_cov.pseudo_inverse(1e-9).ok())
-        .ok_or("Failed to invert tau * Cov")?;
+    // With no views, retain the prior mean and predictive covariance.
+    let (expected_returns, posterior_covariance) = if k == 0 {
+        (pi, &cov + &tau_cov)
+    } else {
+        // A = tau * Cov
+        // S = P * A * P^T + Omega
+        let cross_cov = &tau_cov * p.transpose();
+        let innovation_cov = &p * &cross_cov + omega;
 
-    // We need Omega^{-1}
-    let omega_inv = omega
-        .clone()
-        .cholesky()
-        .map(|c| c.inverse())
-        .or_else(|| omega.pseudo_inverse(1e-9).ok())
-        .ok_or("Failed to invert Omega")?;
+        let cholesky = innovation_cov
+            .cholesky()
+            .ok_or("Innovation covariance must be positive definite.")?;
 
-    // P^T * Omega^{-1} * P
-    let p_t = p.transpose();
-    let pt_omegainv_p = &p_t * &omega_inv * &p;
+        // Solve S * X = P * A instead of forming S^-1.
+        let gain = cholesky.solve(&cross_cov.transpose()).transpose();
+        let innovation = q - &p * &pi;
 
-    // inner_term = (tau_cov_inv + P^T * Omega^{-1} * P)
-    let inner_term = &tau_cov_inv + pt_omegainv_p;
+        let expected_returns = pi + &gain * innovation;
+        let posterior_covariance = &cov + &tau_cov - &gain * cross_cov.transpose();
 
-    // inner_term_inv = inner_term^{-1}
-    let inner_term_inv = inner_term
-        .clone()
-        .cholesky()
-        .map(|c| c.inverse())
-        .or_else(|| inner_term.pseudo_inverse(1e-9).ok())
-        .ok_or("Failed to invert inner term")?;
-
-    // rhs = tau_cov_inv * Pi + P^T * Omega^{-1} * Q
-    let rhs = &tau_cov_inv * pi + &p_t * &omega_inv * q;
-
-    // E[R] = inner_term_inv * rhs
-    let expected_returns = &inner_term_inv * rhs;
-
-    // Sigma_p = Cov + inner_term_inv
-    let posterior_covariance = &cov + &inner_term_inv;
+        (expected_returns, posterior_covariance)
+    };
 
     Ok((
         expected_returns.as_slice().to_vec(),
@@ -176,6 +158,81 @@ pub fn pgquant_black_litterman(
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    #[test]
+    fn test_black_litterman_singular_prior() {
+        let (returns, covariance) = compute_black_litterman(
+            &[0.5, 0.5],
+            &[0.0625, 0.0625, 0.0625, 0.0625],
+            2.0,
+            1.0,
+            &[1.0, -1.0],
+            &[0.125],
+            &[0.0625],
+        )
+        .unwrap();
+
+        for value in returns {
+            assert!((value - 0.125).abs() < 1e-12);
+        }
+
+        let spread_variance = covariance[0] - covariance[1] - covariance[2] + covariance[3];
+
+        assert!(spread_variance.abs() < 1e-12);
+
+        for value in covariance {
+            assert!((value - 0.125).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn test_black_litterman_singular_prior_without_views() {
+        let (returns, covariance) =
+            compute_black_litterman(&[0.5, 0.5], &[0.0625; 4], 2.0, 1.0, &[], &[], &[]).unwrap();
+
+        assert_eq!(returns, vec![0.125; 2]);
+        assert_eq!(covariance, vec![0.125; 4]);
+    }
+
+    #[test]
+    fn test_black_litterman_exact_informative_view() {
+        let (returns, covariance) = compute_black_litterman(
+            &[0.5, 0.5],
+            &[0.0625; 4],
+            2.0,
+            1.0,
+            &[1.0, 1.0],
+            &[0.5],
+            &[0.0],
+        )
+        .unwrap();
+
+        for value in returns {
+            assert!((value - 0.25).abs() < 1e-12);
+        }
+
+        for value in covariance {
+            assert!((value - 0.0625).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn test_black_litterman_rejects_singular_innovation() {
+        let result = compute_black_litterman(
+            &[0.5, 0.5],
+            &[0.0625; 4],
+            2.0,
+            1.0,
+            &[1.0, -1.0],
+            &[0.125],
+            &[0.0],
+        );
+
+        assert_eq!(
+            result.unwrap_err(),
+            "Innovation covariance must be positive definite."
+        );
+    }
 
     #[test]
     fn test_black_litterman_analytical() {
@@ -286,6 +343,46 @@ mod tests {
             vec![0.05, 0.06],
             vec![0.04, 0.01, 0.03, 0.05],
         );
+    }
+
+    #[pg_test]
+    fn test_pgquant_black_litterman_singular_prior() {
+        Spi::connect(|client| {
+            let table = client.select(
+                "SELECT * FROM pgquant_black_litterman(
+                    ARRAY[0.5, 0.5]::float8[],
+                    ARRAY[0.0625, 0.0625, 0.0625, 0.0625]::float8[],
+                    2.0,
+                    1.0,
+                    ARRAY[1.0, -1.0]::float8[],
+                    ARRAY[0.125]::float8[],
+                    ARRAY[0.0625]::float8[]
+                )",
+                None,
+                &[],
+            )?;
+
+            assert_eq!(table.len(), 1);
+
+            for row in table {
+                let returns = row.get::<Vec<f64>>(1)?.unwrap();
+                let covariance = row.get::<Vec<f64>>(2)?.unwrap();
+
+                assert_eq!(returns.len(), 2);
+                assert_eq!(covariance.len(), 4);
+
+                for value in returns {
+                    assert!((value - 0.125).abs() < 1e-12);
+                }
+
+                for value in covariance {
+                    assert!((value - 0.125).abs() < 1e-12);
+                }
+            }
+
+            Ok::<_, pgrx::spi::Error>(())
+        })
+        .unwrap();
     }
 
     #[pg_test]
