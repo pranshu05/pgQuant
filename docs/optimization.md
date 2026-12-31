@@ -220,20 +220,29 @@ The expected weights are approximately
 
 ### Numerical method and accuracy
 
-The implementation combines quadratic programming,
-active-set refinement and projected-gradient recovery.
+The implementation combines active-set refinement,
+interior-point quadratic programming using Clarabel,
+and projected-gradient recovery.
 
-Candidate solutions are independently checked rather
-than accepted solely on solver termination status.
+Clarabel contributes a candidate only when its termination
+status is `Solved`. Other termination statuses are retained
+for convergence diagnostics. Independent uniform and
+projected-gradient recovery candidates may still succeed.
 
-The numerical acceptance criteria include a projected-step
-weight-change tolerance of `1e-10` and a relative objective
-optimality tolerance of `1e-8`.
+All returned solutions must satisfy the independent
+numerical certificate. The certificate bounds the relative
+objective optimality gap by `1e-8`, which also bounds the
+relative loss in diversification ratio by `1e-8`.
 
-Projected-gradient recovery checks successive portfolio
-weight changes and uses a bounded iteration count.
+For the normalized objective `q`, the diversification ratio
+is `1 / sqrt(q)`. The relative diversification-ratio loss
+is therefore bounded by `1 - 1 / sqrt(1 + 1e-8)`.
 
-Unverified solutions raise an error.
+Projected-gradient recovery uses a weight-change tolerance
+of `1e-10` and a bounded iteration count.
+
+Unverified solutions raise an error that distinguishes
+solver termination failure from unsuccessful recovery.
 
 ### Input validation and limitations
 
