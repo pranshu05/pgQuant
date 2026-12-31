@@ -424,7 +424,7 @@ Return arrays must be non-empty and finite. `pgquant_max_drawdown`, `pgquant_dra
 
 The ratios need at least two observations, and a positive `periods_per_year`. Each raises an error when its denominator vanishes: zero standard deviation for Sharpe, no shortfall for Sortino, no drawdown for Calmar, zero benchmark variance for beta and alpha.
 
-`pgquant_rolling_var_es` rejects a duplicate `(symbol, date)` pair in its query result with `<function>: duplicate symbol/date pair for <symbol> on <date>` rather than letting the second row shadow the first.
+`pgquant_rolling_var_es` rejects a duplicate `(symbol, date)` pair in its query result with `pgquant_rolling_var_es: duplicate symbol/date pair for <symbol> on <date>` rather than letting the second row shadow the first. The name in that message is the canonical one, so a caller who used the `pgq_` alias sees it too.
 
 `pgquant_var_backtest` needs two arrays of equal length, and returns `NULL` for the statistics that are undefined rather than raising an error, since "no exceptions at all" is a result rather than a mistake.
 

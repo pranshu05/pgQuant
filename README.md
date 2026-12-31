@@ -26,6 +26,7 @@ pgQuant is a PostgreSQL extension written in Rust with `pgrx` that brings quanti
 - Rolling VaR and ES over a window (`pgquant_rolling_var_es`) and backtesting for VaR (`pgquant_var_backtest`) and ES (`pgquant_es_backtest`).
 - Drawdown and risk-adjusted ratios: `pgquant_max_drawdown`, `pgquant_drawdown_stats`, `pgquant_calmar`, `pgquant_sharpe`, `pgquant_sortino`, `pgquant_alpha`, `pgquant_beta`, `pgquant_tracking_error`, `pgquant_information_ratio`.
 - Growth-optimal position sizing from a return series (`pgquant_kelly_fraction`).
+- Jarque-Bera normality test with skewness, excess kurtosis and a chi-squared p-value (`pgquant_jarque_bera`).
 
 **Volatility** ([docs/volatility.md](docs/volatility.md))
 - Rolling volatility with a configurable window (`pgquant_rolling_vol`).
@@ -57,6 +58,9 @@ pgQuant is a PostgreSQL extension written in Rust with `pgrx` that brings quanti
 **Derivatives** ([docs/derivatives.md](docs/derivatives.md))
 - European option pricing with the Black-Scholes-Merton model including a continuous dividend yield (`pgquant_bs_price`), Greeks (`pgquant_bs_greeks`), and implied volatility (`pgquant_implied_volatility`).
 - American call/put pricing with the Cox-Ross-Rubinstein binomial tree (`pgquant_binomial_american`).
+
+**Fixed income** ([docs/fixed-income.md](docs/fixed-income.md))
+- Fixed-coupon bond pricing (`pgquant_bond_price`) and Macaulay duration, modified duration and convexity (`pgquant_bond_duration`).
 
 ## Installation
 

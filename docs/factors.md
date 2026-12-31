@@ -181,6 +181,6 @@ of observations, factors and input scales.
 
 ## Errors
 
-`pgquant_portfolio_sort` rejects a bucket count below `1` and any non-finite characteristic value. It and the four construct functions reject a duplicate `(symbol, date)` pair in the query result with `<function>: duplicate symbol/date pair for <symbol> on <date>`, naming the function that refused it, rather than letting the second row shadow the first.
+`pgquant_portfolio_sort` rejects a bucket count below `1` and any non-finite characteristic value. It and the four construct functions reject a duplicate `(symbol, date)` pair in the query result with `duplicate symbol/date pair for <symbol> on <date>`, rather than letting the second row shadow the first.
 
 The regression needs `T > K + 1`: strictly more observations than parameters, intercept included. Fewer raises an error rather than returning a fit with no residual degrees of freedom. `n_factors` below `1` is rejected, and the length of `factor_returns` must be exactly `T * K`.
