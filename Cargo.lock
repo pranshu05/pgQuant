@@ -1263,6 +1263,7 @@ dependencies = [
  "argmin",
  "argmin-math",
  "clarabel",
+ "libm",
  "nalgebra",
  "pgrx",
  "pgrx-tests",
