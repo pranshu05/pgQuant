@@ -67,9 +67,13 @@ log-moneyness, consistent with the Black-Scholes price calculation. This
 avoids incorrectly taking the infinite-volatility limit when the square of
 annualized volatility overflows but total volatility remains finite.
 Scaled arithmetic also reduces avoidable intermediate overflow and underflow
-in the sensitivities. Extreme inputs can still produce an overflow error;
-theta may return negative infinity when its magnitude exceeds the range of
-`DOUBLE PRECISION`.
+in the sensitivities, and the deep-tail normal CDF remains accurate instead
+of collapsing to zero: representable deep out-of-the-money Greeks are
+returned as small nonzero values rather than zero. Extreme inputs can still
+produce an overflow error. Theta overflow is intentionally asymmetric: theta
+may return negative infinity when its magnitude exceeds the range of
+`DOUBLE PRECISION`, while a positive overflow raises an error instead of
+returning positive infinity.
 
 ## Implied volatility
 
