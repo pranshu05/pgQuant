@@ -30,7 +30,7 @@ pgQuant is a PostgreSQL extension written in Rust with `pgrx` that brings quanti
 - Autocorrelation function with approximate confidence bands (`pgquant_autocorr`).
 - Ljung-Box test for autocorrelation in returns or in squared returns (`pgquant_ljung_box`).
 - Historical ES split across the assets of a portfolio, with marginal and component contributions (`pgquant_es_decomposition`).
-- Drawdown and risk-adjusted ratios: `pgquant_max_drawdown`, `pgquant_drawdown_stats`, `pgquant_calmar`, `pgquant_sharpe`, `pgquant_sortino`, `pgquant_alpha`, `pgquant_beta`, `pgquant_tracking_error`, `pgquant_information_ratio`.
+- Drawdown and risk-adjusted ratios: `pgquant_max_drawdown`, `pgquant_drawdown_stats`, `pgquant_calmar`, `pgquant_sharpe`, `pgquant_sortino`, `pgquant_alpha`, `pgquant_rolling_beta`, `pgquant_beta`, `pgquant_tracking_error`, `pgquant_information_ratio`.
 - Growth-optimal position sizing from a return series (`pgquant_kelly_fraction`).
 - Jarque-Bera normality test with skewness, excess kurtosis and a chi-squared p-value (`pgquant_jarque_bera`).
 - Augmented Dickey-Fuller test for a unit root, with MacKinnon critical values (`pgquant_adf_test`).

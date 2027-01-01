@@ -479,7 +479,6 @@ pub fn pgq_rolling_var_es(
 > {
     crate::risk::rolling_var_es::pgquant_rolling_var_es(query, window, confidence)
 }
-
 /// `pgq_` alias for [`crate::risk::es_backtest::pgquant_es_backtest`].
 #[allow(clippy::type_complexity)]
 #[pg_extern]
@@ -529,6 +528,26 @@ pub fn pgq_autocorr(
 ) -> TableIterator<'static, (name!(lag, i32), name!(acf, f64), name!(band, f64))> {
     crate::risk::statistics::pgquant_autocorr(returns, max_lag)
 }
+
+/// `pgq_` alias for [`crate::risk::beta_alpha::pgquant_rolling_beta`].
+#[pg_extern]
+pub fn pgq_rolling_beta(
+    query: &str,
+    benchmark: &str,
+    window: i32,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(symbol, String),
+            name!(date, pgrx::datum::Date),
+            name!(beta, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::risk::beta_alpha::pgquant_rolling_beta(query, benchmark, window)
+} 
 
 /// `pgq_` alias for [`crate::risk::var_backtest::pgquant_var_backtest`].
 #[allow(clippy::type_complexity)]

@@ -601,6 +601,21 @@ Alias: `pgq_probabilistic_sharpe`.
   ```
   This is Jensen's alpha only when both series are already excess returns over the risk-free rate. On raw returns it is just the intercept of a regression on the benchmark.
 
+
+### `pgquant_rolling_beta(query TEXT, benchmark TEXT, window INTEGER)`
+- **Arguments:** A SQL query returning `symbol`, `date`, and `return` columns; the benchmark symbol; and the rolling window size (must be greater than 1).
+- **Returns:** A set of rows containing `symbol`, `date`, and `beta`. Each beta is calculated over a rolling window of aligned dates ending at the returned date.
+- **Behavior:** Only complete windows are returned. Dates are aligned across symbols before calculating beta. The benchmark must have non-zero variance in each window.
+- **Example:**
+  ```sql
+  SELECT *
+  FROM pgquant_rolling_beta(
+      'SELECT symbol, date, return FROM daily_returns',
+      'SPY',
+      30
+  );
+
+
 ### `pgquant_beta(asset_returns DOUBLE PRECISION[], benchmark_returns DOUBLE PRECISION[])`
 - **Arguments:** as above.
 - **Returns:** `DOUBLE PRECISION`, `cov(asset, benchmark) / var(benchmark)`, the ordinary least-squares slope.
