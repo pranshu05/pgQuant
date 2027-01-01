@@ -118,6 +118,40 @@ SELECT pgquant_ns_yield(5, 0.04, 0.01, -0.02, 1.5);  -- 0.037820...
 SELECT pgquant_ns_yield(0, 0.04, 0.01, -0.02, 1.5);  -- 0.05
 ```
 
+### Nelson-Siegel-Svensson extension
+
+`pgquant_nss_fit(maturities, yields)` extends Nelson-Siegel with a second
+curvature term `beta3` and decay constant `lambda2`, allowing the curve to
+capture two humps (a belly and a long-end hump) simultaneously. It returns one
+row with seven columns: `beta0`, `beta1`, `beta2`, `beta3`, `lambda1`,
+`lambda2`, and `rmse`.
+
+- At least six observations at six distinct maturities are required, with
+  finite non-negative maturities (at least one positive) and finite yields.
+- `pgquant_nss_fit` enforces `lambda1 < lambda2` internally and skips equal or
+  near-equal decay pairs where the two curvature loadings are collinear.
+- Because Nelson-Siegel is nested in Svensson (`beta3 = 0`), when the fourth
+  factor does not improve SSE beyond numerical tolerance the fit falls back to
+  the Nelson-Siegel parameters with `beta3 = 0`.
+
+`pgquant_nss_yield(tau, beta0, beta1, beta2, beta3, lambda1, lambda2)`
+evaluates the four-factor curve at maturity `tau` years. Both `lambda1` and
+`lambda2` must be finite and positive; at `tau = 0` the yield is
+`beta0 + beta1`, and as `tau` grows it tends to `beta0`.
+
+Aliases: `pgq_nss_fit`, `pgq_nss_yield`.
+
+```sql
+-- Fit a two-hump yield curve.
+SELECT * FROM pgquant_nss_fit(
+    ARRAY[0.25, 0.5, 1, 2, 3, 5, 7, 10, 20, 30],
+    ARRAY[0.0477, 0.0458, 0.0430, 0.0397, 0.0385, 0.0378, 0.0381, 0.0385, 0.0395, 0.0398]
+);
+
+-- Evaluate the four-factor curve at 5 years.
+SELECT pgquant_nss_yield(5, 0.04, 0.01, -0.02, 0.015, 1.5, 8.0);
+```
+
 ## Bootstrap a zero-coupon curve
 
 `pgquant_bootstrap_curve(maturities, coupons, prices, frequency DEFAULT 2)`
