@@ -1543,3 +1543,22 @@ pub fn pgq_ns_fit(
 > {
     crate::fixed_income::yield_curve::pgquant_ns_fit(maturities, yields)
 }
+
+#[pg_extern(immutable, parallel_safe)]
+pub fn pgq_bootstrap_curve(
+    maturities: Vec<f64>,
+    coupons: Vec<f64>,
+    prices: Vec<f64>,
+    frequency: default!(i32, 2),
+) -> TableIterator<
+    'static,
+    (
+        name!(maturity, f64),
+        name!(zero_rate, f64),
+        name!(discount_factor, f64),
+    ),
+> {
+    crate::fixed_income::curve_bootstrap::pgquant_bootstrap_curve(
+        maturities, coupons, prices, frequency,
+    )
+}

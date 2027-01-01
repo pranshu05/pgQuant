@@ -117,3 +117,35 @@ SELECT * FROM pgquant_ns_fit(
 SELECT pgquant_ns_yield(5, 0.04, 0.01, -0.02, 1.5);  -- 0.037820...
 SELECT pgquant_ns_yield(0, 0.04, 0.01, -0.02, 1.5);  -- 0.05
 ```
+
+## Bootstrap a zero-coupon curve
+
+`pgquant_bootstrap_curve(maturities, coupons, prices, frequency DEFAULT 2)`
+returns one row per bond in input order. Each row contains the maturity in
+years, the continuously compounded annual zero rate, and the discount factor
+`D(t) = exp(-zero_rate * t)`. The short name is `pgq_bootstrap_curve`.
+
+Supply three equal-length arrays with at least two bonds. Maturities must be
+positive, strictly increasing and on the coupon schedule. Coupons are
+nonnegative annual decimal rates and prices are positive dirty prices per
+100 of face value. All inputs must be finite. Use a positive integer frequency
+for the number of payments per year.
+
+```sql
+SELECT * FROM pgquant_bootstrap_curve(
+    ARRAY[0.5, 1.0, 1.5],
+    ARRAY[0.02, 0.04, 0.06],
+    ARRAY[98.98, 99.88, 99.55]
+);
+```
+
+The discount factors are 0.98, 0.96 and 0.91. For example, the second
+bond pays 2 after six months and 102 after a year, giving a price of
+`2 * 0.98 + 102 * 0.96 = 99.88`.
+
+The curve uses log-linear interpolation of discount factors, starting at
+`D(0) = 1`. For example, the discount factor halfway between two quoted
+dates is the geometric mean of their factors. When a coupon falls between
+the previous quote and the new maturity, the solver uses bisection to
+find the new discount factor that prices all those payments together.
+Quotes that imply a nonpositive discount factor raise an error.
