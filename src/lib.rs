@@ -7,6 +7,7 @@ pub mod aliases;
 pub mod covariance;
 pub mod derivatives;
 pub mod factors;
+pub mod fixed_income;
 pub mod mle;
 pub mod optimization;
 pub mod returns;

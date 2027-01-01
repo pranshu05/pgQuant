@@ -14,9 +14,10 @@ The set-returning functions in this module do not read a table. They take one `T
 | `date` | `DATE` | The observation date |
 | `price` | `DOUBLE PRECISION` or `NUMERIC` | The price on that date |
 
-Because pgQuant reads the query's output rather than a table, it works with whatever storage you already have, and it never needs a schema of its own. Two details matter in practice:
+Because pgQuant reads the query's output rather than a table, it works with whatever storage you already have, and it never needs a schema of its own. Three details matter in practice:
 
 - Rows are sorted internally by `symbol` and then `date` before any return is computed. Your `ORDER BY` is not load-bearing, but writing `ORDER BY symbol, date` keeps the query readable and makes the intent obvious to the next person.
+- Each `(symbol, date)` combination must be unique. Duplicate observations, including identical prices, raise an error identifying the symbol and date. Different symbols may share the same date.
 - The query is a string, so a query written inline needs doubled quotes (`''`) or dollar quoting (`$$ ... $$`).
 
 ```sql
@@ -70,11 +71,62 @@ The single-pair version, for when you already have both prices in a row of your 
 
 ### `pgquant_log_return(p_t DOUBLE PRECISION, p_t_minus_1 DOUBLE PRECISION)`
 The single-pair log return, `ln(p_t / p_t_minus_1)`.
-- **Returns:** `DOUBLE PRECISION`. The ratio is evaluated so that extreme prices stay finite: where `p_t / p_t_minus_1` would overflow or round to zero, the result comes from `ln(p_t) - ln(p_t_minus_1)` instead, so any two positive finite prices give a finite log return. `pgquant_simple_return` has no such fallback, and a ratio beyond the double precision range still returns infinity.
+- **Returns:** `DOUBLE PRECISION`. The computation stays finite for extreme prices: it forms the relative change `(p_t - p_t_minus_1) / p_t_minus_1`, takes `ln(1 + change)` when that change is finite and above `-0.5`, and falls back to `ln(p_t) - ln(p_t_minus_1)` for a loss of 50% or worse or when the relative change itself overflows, so any two positive finite prices give a finite log return. `pgquant_simple_return` has no such fallback, and a relative change beyond the double precision range still returns infinity.
 - **Example:**
   ```sql
   SELECT pgquant_log_return(105.0, 100.0);  -- 0.048790...
   ```
+
+## Portfolio returns and equity curve
+
+### `pgquant_portfolio_returns(query TEXT, weights DOUBLE PRECISION[])`
+
+Computes weighted portfolio returns and an equity curve starting from 1.0.
+
+- Weights correspond to distinct symbols in alphabetical order.
+- Prices are first aligned to dates shared by every symbol.
+- All symbols must share at least two dates. Fewer than two shared dates raise an error reporting the number found.
+- Simple returns are computed between consecutive aligned dates.
+- Portfolio returns are the weighted sum of simple returns.
+- Growth compounds as `growth_of_one * (1 + portfolio_return)`.
+- Negative weights and leverage are supported.
+- Weights are not normalized and need not sum to one.
+- Empty, all-zero, non-finite or incorrectly sized weights raise errors.
+- Duplicate symbol/date observations raise errors.
+- A single symbol with weight 1.0 reproduces its simple returns.
+- The equity curve is a rebalanced portfolio: the weights apply to every period's return, not to a position that is bought once and left to drift. Buy-and-hold would give a different curve as soon as the weights would have moved.
+- A return across a gap counts as one period. When the symbols share no price on a date, that date is dropped and the next return spans the whole interval, so a two-week gap produces one two-week return rather than ten daily ones. The `date` column always names the later of the two dates.
+
+**Arguments:** A price query and an array of weights.
+
+**Returns:** `TABLE(date DATE, portfolio_return DOUBLE PRECISION, growth_of_one DOUBLE PRECISION)`.
+
+**Example:**
+
+    SELECT * FROM pgquant_portfolio_returns(
+        $$SELECT symbol, date, price
+          FROM (VALUES
+            ('ALFA'::text, DATE '2026-01-01', 100.0::float8),
+            ('ALFA', DATE '2026-01-02', 110.0),
+            ('ALFA', DATE '2026-01-03', 99.0),
+            ('BETA', DATE '2026-01-01', 200.0),
+            ('BETA', DATE '2026-01-02', 190.0),
+            ('BETA', DATE '2026-01-03', 209.0)
+          ) AS prices(symbol, date, price)$$,
+        -- Alphabetical weight order: ALFA = 0.6, BETA = 0.4.
+        ARRAY[0.6, 0.4]::double precision[]
+    ) ORDER BY date;
+
+For ALFA prices of 100, 110, 99 and BETA prices of 200, 190, 209:
+
+| date | portfolio_return | growth_of_one |
+| --- | ---: | ---: |
+| 2026-01-02 | 0.0400 | 1.0400 |
+| 2026-01-03 | -0.0200 | 1.0192 |
+
+The first return is `0.6 * 0.10 + 0.4 * (-0.05) = 0.04`.
+The second return is `0.6 * (-0.10) + 0.4 * 0.10 = -0.02`.
+The final growth is `1.04 * 0.98 = 1.0192`.
 
 ## Compounding a series
 
@@ -148,7 +200,7 @@ FROM rets ORDER BY symbol;
 
 ## Errors
 
-Prices are checked, not repaired. A non-positive or non-finite price raises an error naming the function, the symbol and the date, and the whole query fails rather than returning a partial series. The same rule applies to the single-pair functions, which report whether the current or the previous price was at fault.
+Prices are checked, not repaired. A non-positive or non-finite price raises an error naming the symbol and the date, and the whole query fails rather than returning a partial series. The same rule applies to the single-pair functions, which report whether the current or the previous price was at fault.
 
 The array functions reject `NaN` and infinity. The simple-return ones additionally reject values below `-1.0`, since a simple return cannot lose more than everything; `-1.0` itself is accepted. Log returns have no such floor, and the log functions do not apply one.
 

@@ -22,7 +22,7 @@ pub fn pgquant_garch11_normal(
         pgrx::error!("Need at least 10 observations for GARCH(1,1) estimation");
     }
     if returns.iter().any(|r| !r.is_finite()) {
-        pgrx::error!("pgquant_garch11_normal: Returns must contain only finite values.");
+        pgrx::error!("Returns must contain only finite values.");
     }
     let mut mean = 0.0;
     let mut m2 = 0.0;
@@ -102,7 +102,7 @@ pub fn pgquant_garch11_t(
         pgrx::error!("Need at least 10 observations for GARCH(1,1) estimation");
     }
     if returns.iter().any(|r| !r.is_finite()) {
-        pgrx::error!("pgquant_garch11_t: Returns must contain only finite values.");
+        pgrx::error!("Returns must contain only finite values.");
     }
     let mut mean = 0.0;
     let mut m2 = 0.0;
@@ -293,7 +293,7 @@ mod tests {
         .unwrap();
     }
 
-    #[pg_test(error = "pgquant_garch11_t: Returns must contain only finite values.")]
+    #[pg_test(error = "Returns must contain only finite values.")]
     fn test_garch11_t_infinite_return() {
         pgquant_garch11_t(vec![
             0.01,
@@ -352,6 +352,46 @@ mod tests {
         // but it should successfully converge without error.
     }
 
+    #[pg_test]
+    fn test_garch11_normal_loglik_includes_ln_two_pi() {
+        use statrs::distribution::{Continuous, Normal};
+
+        let returns: Vec<f64> = vec![
+            0.01, -0.02, 0.015, -0.005, 0.02, -0.01, 0.03, -0.02, 0.01, -0.015, 0.005, -0.025,
+            0.018, -0.012, 0.008, -0.009, 0.022, -0.017, 0.013, -0.006,
+        ];
+
+        let result = pgquant_garch11_normal(returns.clone()).unwrap();
+        let rows: Vec<_> = result.collect();
+
+        assert_eq!(rows.len(), 1);
+
+        let (omega, alpha, beta, loglik) = rows[0];
+
+        assert!(loglik.is_finite());
+
+        let n = returns.len() as f64;
+        let mean = returns.iter().sum::<f64>() / n;
+
+        let mut variance = returns.iter().map(|&r| (r - mean).powi(2)).sum::<f64>() / (n - 1.0);
+
+        let mut expected_loglik = 0.0;
+
+        for &r in &returns {
+            let distribution = Normal::new(0.0, variance.sqrt()).unwrap();
+
+            expected_loglik += distribution.ln_pdf(r);
+
+            variance = omega + alpha * r.powi(2) + beta * variance;
+        }
+
+        assert!(
+            (loglik - expected_loglik).abs() < 1e-8,
+            "Expected Gaussian log-likelihood {}, got {}",
+            expected_loglik,
+            loglik
+        );
+    }
     #[pg_test]
     fn test_pgquant_garch11_t() {
         // Generate synthetic GARCH(1,1)-t returns
@@ -461,15 +501,5 @@ mod unit_tests {
             );
             assert!(nu > 2.0, "Vertex {idx}: nu must be > 2.0, got {}", nu);
         }
-    }
-
-    #[test]
-    fn test_garch11_normal_loglik_includes_ln_two_pi() {
-        let var: f64 = 0.0004;
-        let r: f64 = 0.015;
-        let ll = -0.5 * (std::f64::consts::TAU.ln() + var.ln() + (r * r) / var);
-        let expected_density_ln =
-            (-0.5 * (r * r) / var).exp() / (std::f64::consts::TAU * var).sqrt();
-        assert!((ll - expected_density_ln.ln()).abs() < 1e-12);
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "pgquant"
-version = "0.11.1"
+version = "0.19.0"
 edition = "2021"
 license = "MIT"
 description = "pgQuant - the quant toolkit Postgres never had"
@@ -23,6 +23,7 @@ pg_test = []
 
 [dependencies]
 pgrx = "=0.16.0"
+libm = "=0.2.16"
 
 # Pinned for later phases — do not add until needed:
 nalgebra = "=0.33.2"     # Phase 4+: matrix ops for covariance/optimization

@@ -66,7 +66,14 @@ Mean-variance is only as good as its expected returns, and raw forecasts produce
 
 The market equilibrium is `Pi = risk_aversion * Sigma * market_weights`: the returns that would make the market portfolio optimal. Views are rows of a `K x N` picking matrix `P` with expected values `Q`, and each view carries an uncertainty in `Omega`. The posterior blends the two:
 
-`E[R] = [(tau*Sigma)^-1 + P^T Omega^-1 P]^-1 * [(tau*Sigma)^-1 Pi + P^T Omega^-1 Q]`
+Let `A = tau * Sigma` and `S = P * A * P^T + Omega`.
+
+- Posterior mean: `E[R] = Pi + A * P^T * S^-1 * (Q - P * Pi)`
+- Posterior predictive covariance: `Sigma_p = Sigma + A - A * P^T * S^-1 * P * A`
+
+The covariance form supports singular prior covariance matrices when the innovation covariance `S` is positive definite. The implementation solves a linear system rather than explicitly forming an inverse.
+
+For no views, the result is `Pi` and `Sigma + A`. A singular or non-positive-definite innovation covariance is rejected.
 
 `tau` scales how much the prior is trusted relative to the views; `0.05` is the conventional starting point.
 
@@ -132,6 +139,9 @@ Equal risk contribution: every asset contributes the same share of portfolio vol
 
 ### `pgquant_hrp_optimize(cov_matrix DOUBLE PRECISION[])`
 Hierarchical risk parity, following López de Prado (2016). It clusters assets by correlation distance `d_ij = sqrt(0.5 * (1 - rho_ij))`, reorders them so similar assets sit together, then splits the ordered list in half repeatedly, allocating between the two halves in inverse proportion to their variance.
+
+Average linkage uses a nearest-neighbor chain and stores `N * (N - 1) / 2` distances. The chain takes O(N²) time. If nearest neighbors or merge heights tie or fall within the rounding error estimate, clustering restarts with the original first-minimum scan to preserve deterministic ordering. That fallback takes O(N³) time and uses the same packed distance layout. Nearest-neighbor comparisons use a conservative rounding-error estimate, while merge-height comparisons use the actual cluster-tree depths to bound accumulated rounding error. Fallback performance depends on the input and may be slower than the original implementation.
+
 - **Arguments:** `cov_matrix`, flattened `N x N`, symmetric with a strictly positive diagonal.
 - **Returns:** `DOUBLE PRECISION[]`, `N` weights in the input order, summing to `1`.
 - **Example:**
@@ -141,6 +151,139 @@ Hierarchical risk parity, following López de Prado (2016). It clusters assets b
   );
   ```
   Unlike risk parity, HRP never inverts the covariance matrix, which is why it stays usable when the matrix is nearly singular.
+
+## Maximum diversification
+
+Maximum diversification uses a covariance matrix to maximize
+the diversification ratio rather than equalize risk contributions.
+
+### `pgquant_mdp_optimize(cov_matrix DOUBLE PRECISION[])`
+
+Alias: `pgq_mdp_optimize(cov_matrix DOUBLE PRECISION[])`.
+
+- **Arguments:** flattened, row-major covariance matrix.
+- **Returns:** `TABLE(asset_index INTEGER, weight DOUBLE PRECISION)`.
+- Asset indices are one-based.
+- Weights are non-negative and normalized to sum to one.
+
+### Example
+
+```sql
+SELECT *
+FROM pgquant_mdp_optimize(
+    ARRAY[
+        0.04, 0.006, 0.002,
+        0.006, 0.09, 0.009,
+        0.002, 0.009, 0.01
+    ]::float8[]
+)
+ORDER BY asset_index;
+```
+
+The expected weights are approximately `0.31428571`, `0.17142857`
+and `0.51428571`. Their diversification ratio is `1.5051993223`,
+against `1.4383899045` at equal weights and `1.5` at
+inverse-volatility weights.
+
+### Mathematical formulation
+
+Let `Sigma` denote the covariance matrix and
+`sigma_i = sqrt(Sigma_ii)` the volatility of asset `i`.
+
+The diversification ratio is
+
+`DR(w) = (w^T sigma) / sqrt(w^T Sigma w)`.
+
+By scale invariance, the equivalent optimization is
+
+`minimize x^T Sigma x`
+
+subject to `x^T sigma = 1` and `x_i >= 0`.
+
+Using `z_i = sigma_i * x_i` gives the simplex problem
+
+`minimize z^T C z`
+
+where `C_ij = Sigma_ij / (sigma_i * sigma_j)`,
+`sum(z_i) = 1` and `z_i >= 0`.
+
+Portfolio weights are recovered as
+
+`w_i = (z_i / sigma_i) / sum_j(z_j / sigma_j)`.
+
+For diagonal covariance matrices, the solution reduces
+to inverse-volatility weighting.
+
+```sql
+SELECT *
+FROM pgquant_mdp_optimize(
+    ARRAY[0.04, 0, 0, 0.01]::float8[]
+)
+ORDER BY asset_index;
+```
+
+The expected weights are approximately
+`0.3333333333` and `0.6666666667`.
+
+### Numerical method and accuracy
+
+The implementation combines active-set refinement,
+interior-point quadratic programming using Clarabel,
+and projected-gradient recovery.
+
+Clarabel contributes a candidate only when its termination
+status is `Solved`. Other termination statuses are retained
+for convergence diagnostics. Independent uniform and
+projected-gradient recovery candidates may still succeed.
+
+All returned solutions must satisfy the independent
+numerical certificate. The certificate bounds the relative
+objective optimality gap by `1e-8`, which also bounds the
+relative loss in diversification ratio by `1e-8`.
+
+For the normalized objective `q`, the diversification ratio
+is `1 / sqrt(q)`. The relative diversification-ratio loss
+is therefore bounded by `1 - 1 / sqrt(1 + 1e-8)`.
+
+Projected-gradient recovery uses a weight-change tolerance
+of `1e-10` and a bounded iteration count.
+
+Unverified solutions raise an error that distinguishes
+solver termination failure from unsuccessful recovery.
+
+### Input validation and limitations
+
+- Empty or non-square arrays raise errors.
+- Nonfinite entries and NULL elements are rejected.
+- A NULL array argument produces no rows.
+- Diagonal entries must be strictly positive.
+- Symmetry uses the shared covariance validation helper.
+  Accepted rounding differences are symmetrized.
+- Materially indefinite matrices are rejected using
+  a numerical spectral tolerance.
+- A single valid asset receives weight `1.0`.
+- Numerically singular matrices are supported when
+  a finite optimum can be verified.
+- Singular problems may have multiple optimal portfolios.
+- Detected zero-risk portfolios in the normalized covariance
+  raise an error because the diversification ratio has no
+  finite maximum at working precision.
+- Near-perfect negative correlations receive additional
+  determinant-based validation using exact integer significand
+  products. Unresolvable positive risk produces an explicit
+  numerical precision error.
+- Extremely ill-conditioned inputs may raise an error
+  when double-precision accuracy cannot be established.
+
+The optimizer maximizes diversification for the supplied
+covariance estimate, not guaranteed future diversification
+or investment returns.
+
+### Reference
+
+Choueifaty, Y., and Coignard, Y. (2008).
+[Toward Maximum Diversification](https://doi.org/10.3905/JPM.2008.35.1.40).
+*The Journal of Portfolio Management*, 35(1), 40-51.
 
 ## Risk decomposition
 
@@ -171,3 +314,90 @@ Both mean-variance functions reject an empty `returns` array, a covariance array
 `pgquant_risk_parity_optimize` rejects an empty covariance matrix, and `pgquant_hrp_optimize` requires a symmetric matrix with a positive diagonal; a cluster with non-positive variance raises an error rather than producing `NaN` weights.
 
 `pgquant_black_litterman` expects `P` to be `K * N`, `Q` to be `K` and `Omega` to be `K * K`, all consistent with the number of views.
+
+`pgquant_mv_optimize_unconstrained`, `pgquant_mv_optimize_constrained`, `pgquant_risk_parity_optimize`, `pgquant_hrp_optimize`, `pgquant_mdp_optimize`, `pgquant_risk_budget_optimize`, `pgquant_portfolio_var_es` and `pgquant_risk_decomposition` reject an asymmetric covariance matrix with `Covariance matrix must be symmetric.`, and `pgquant_black_litterman` applies the same test to its covariance and to `Omega`, reporting `Omega matrix must be symmetric.`. The test is relative: each pair of mirrored entries may differ by at most `1e-8` times the geometric mean of the two corresponding variances, so rounding is tolerated and a matrix assembled from one triangle of a correlation table, or from a source that rounds each cell independently, is refused.
+
+## Generalized risk budgeting
+
+Risk budgeting extends equal-risk-contribution portfolios by allowing
+different target risk contributions for individual assets.
+
+### Functions
+
+- `pgquant_risk_budget_optimize(cov_matrix FLOAT8[], risk_budgets FLOAT8[])`
+- `pgq_risk_budget_optimize(cov_matrix FLOAT8[], risk_budgets FLOAT8[])`
+
+Both functions return a `FLOAT8[]` containing positive portfolio weights
+in the input asset order.
+
+### Example
+
+~~~sql
+SELECT pgquant_risk_budget_optimize(
+    cov_matrix => ARRAY[4.0, 0.0, 0.0, 1.0]::float8[],
+    risk_budgets => ARRAY[0.9, 0.1]::float8[]
+);
+~~~
+
+The resulting weights are approximately 0.6 and 0.4. The assets
+contribute 90% and 10% of total portfolio variance, respectively.
+
+### Mathematical formulation
+
+For covariance matrix $\Sigma$, positive target budgets $b_i$,
+and normalized portfolio weights $w$, the desired condition is
+
+$$
+\frac{w_i(\Sigma w)_i}{w^\top \Sigma w}=b_i.
+$$
+
+The optimizer solves the strictly convex problem
+
+$$
+\min_{x>0}\left(
+\frac{1}{2}x^\top\Sigma x-\sum_i b_i\log x_i
+\right)
+$$
+
+and normalizes the resulting solution to unit total weight.
+
+The implementation uses correlation-space scaling, cyclical coordinate
+descent with radial normalization, and a preconditioned Newton fallback
+with backtracking line search.
+
+### Input requirements
+
+- Supply a flattened row-major covariance matrix.
+- Its length must equal the square of the number of risk budgets.
+- Covariance entries must be finite, with strictly positive diagonals.
+- The normalized, symmetrized matrix must pass a positive definite
+  Cholesky factorization.
+- Risk budgets must be finite, strictly positive, and sum to one
+  within an absolute tolerance of `1e-12`.
+- Paired covariance entries must agree within a correlation-scaled
+  absolute tolerance of `1e-8`.
+- NULL array arguments return NULL. NULL elements raise errors.
+
+### Accuracy and numerical limitations
+
+Returned weights are independently checked against the original
+covariance matrix using compensated arithmetic and fused multiply-add.
+
+The maximum accepted relative risk-budget error is `1e-8`.
+Weights must remain strictly positive and sum to one within `1e-12`.
+
+Highly ill-conditioned covariance matrices or extremely unequal
+risk budgets may not admit sufficiently accurate representable
+floating-point solutions.
+
+Unsupported numerical ranges and failure to certify the result
+raise errors rather than returning inaccurate weights.
+
+The solver performs at most 32 coordinate-descent sweeps followed
+by at most 80 Newton update iterations.
+
+Dense matrix storage requires quadratic memory. Cholesky
+factorization can require cubic time in the number of assets.
+
+The existing `pgquant_risk_parity_optimize` function remains
+unchanged and is available for portfolios with equal risk budgets.

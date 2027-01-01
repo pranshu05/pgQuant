@@ -40,30 +40,102 @@ else
     exit 1
 fi
 
+# Check required dependencies
+for dependency in curl jq sha256sum unzip; do
+    if ! command -v "$dependency" >/dev/null 2>&1; then
+        echo "Error: Required dependency $dependency not found." >&2
+        exit 1
+    fi
+done
+
 # Fetch latest version
 echo "Fetching latest release information..."
-LATEST_RELEASE=$(curl -sSL "$GH_API")
-VERSION=$(echo "$LATEST_RELEASE" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
 
-if [ -z "$VERSION" ]; then
-    echo "Error: Could not determine latest version from GitHub."
+if ! LATEST_RELEASE=$(curl -fsSL "$GH_API"); then
+    echo "Error: Failed to fetch release information." >&2
+    exit 1
+fi
+
+if ! VERSION=$(jq -er '.tag_name | strings | select(length > 0)' <<< "$LATEST_RELEASE"); then
+    echo "Error: Could not determine latest version from GitHub." >&2
+    exit 1
+fi
+
+if [[ ! "$VERSION" =~ ^v[0-9][a-zA-Z0-9._-]*$ ]]; then
+    echo "Error: Invalid release version." >&2
     exit 1
 fi
 
 echo "Latest version is $VERSION"
 
 ASSET_NAME="pgquant-${VERSION}-pg${PG_VERSION}-${OS}-${ARCH}.zip"
-# Fallback to check if the URL exists in the assets
-DOWNLOAD_URL=$(echo "$LATEST_RELEASE" | grep -o "\"browser_download_url\": \"[^\"]*${ASSET_NAME}\"" | cut -d'"' -f4)
 
-if [ -z "$DOWNLOAD_URL" ]; then
-    echo "Error: Could not find release asset $ASSET_NAME for version $VERSION."
+# Match release assets by exact filename
+get_asset_url() {
+    jq -er --arg name "$1" '
+        [.assets[] | select(.name == $name) | .browser_download_url]
+        | select(length == 1)
+        | .[0]
+        | strings
+        | select(startswith("https://"))
+    ' <<< "$LATEST_RELEASE"
+}
+
+if ! DOWNLOAD_URL=$(get_asset_url "$ASSET_NAME"); then
+    echo "Error: Could not find release asset $ASSET_NAME." >&2
     exit 1
 fi
 
-echo "Downloading $ASSET_NAME..."
+if ! CHECKSUM_URL=$(get_asset_url "SHA256SUMS"); then
+    echo "Error: SHA256SUMS is missing from the release. Installation aborted." >&2
+    exit 1
+fi
+
+# Create temporary directory and clean up on exit
 TMP_DIR=$(mktemp -d)
-curl -sSL "$DOWNLOAD_URL" -o "$TMP_DIR/$ASSET_NAME"
+trap 'rm -rf -- "$TMP_DIR"' EXIT
+
+echo "Downloading $ASSET_NAME..."
+
+if ! curl -fsSL "$DOWNLOAD_URL" -o "$TMP_DIR/$ASSET_NAME"; then
+    echo "Error: Failed to download $ASSET_NAME." >&2
+    exit 1
+fi
+
+echo "Downloading SHA256SUMS..."
+
+if ! curl -fsSL "$CHECKSUM_URL" -o "$TMP_DIR/SHA256SUMS"; then
+    echo "Error: Failed to download SHA256SUMS." >&2
+    exit 1
+fi
+
+# Select only the checksum for the downloaded archive
+if ! CHECKSUM=$(awk -v asset="$ASSET_NAME" '
+    $2 == asset || $2 == "*" asset {
+        count++
+        hash = $1
+    }
+    END {
+        if (count != 1 || length(hash) != 64 || hash ~ /[^0-9a-fA-F]/)
+            exit 1
+        print hash
+    }
+' "$TMP_DIR/SHA256SUMS"); then
+    echo "Error: Missing, duplicate or invalid checksum for $ASSET_NAME." >&2
+    exit 1
+fi
+
+echo "Verifying SHA-256 checksum..."
+
+if ! (
+    cd "$TMP_DIR" &&
+    printf '%s  %s\n' "$CHECKSUM" "$ASSET_NAME" | sha256sum -c -
+); then
+    echo "Error: SHA-256 checksum verification failed. Installation aborted." >&2
+    exit 1
+fi
+
+echo "Checksum verified successfully."
 
 echo "Unzipping..."
 unzip -q "$TMP_DIR/$ASSET_NAME" -d "$TMP_DIR/extracted"
@@ -75,9 +147,6 @@ echo "Installing files to PostgreSQL directories (may prompt for sudo)..."
 sudo cp "$TMP_DIR/extracted"/pgquant.so "$PG_LIB/"
 sudo cp "$TMP_DIR/extracted"/pgquant.control "$PG_EXT/"
 sudo cp "$TMP_DIR/extracted"/pgquant--*.sql "$PG_EXT/"
-
-# Cleanup
-rm -rf "$TMP_DIR"
 
 echo ""
 echo "============================================================"

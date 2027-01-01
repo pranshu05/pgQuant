@@ -59,6 +59,25 @@ pub fn pgq_simple_returns(
     crate::returns::core::pgquant_simple_returns(query)
 }
 
+/// `pgq_` alias for [`crate::returns::core::pgquant_portfolio_returns`].
+#[pg_extern]
+pub fn pgq_portfolio_returns(
+    query: &str,
+    weights: Vec<f64>,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(date, pgrx::datum::Date),
+            name!(portfolio_return, f64),
+            name!(growth_of_one, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::returns::core::pgquant_portfolio_returns(query, weights)
+}
+
 /// `pgq_` alias for [`crate::returns::core::pgquant_annualize_simple`].
 #[pg_extern]
 pub fn pgq_annualize_simple(daily_return: f64, trading_days: i32) -> f64 {
@@ -128,8 +147,8 @@ pub fn pgq_drawdown_stats(
 #[pg_extern]
 #[allow(clippy::type_complexity)]
 pub fn pgq_portfolio_var_es(
-    weights: Vec<f64>,
-    cov_matrix: Vec<f64>,
+    weights: Option<Vec<f64>>,
+    cov_matrix: Option<Vec<f64>>,
     confidence: default!(f64, 0.95),
     mean_returns: default!(Option<Vec<f64>>, "NULL"),
 ) -> TableIterator<
@@ -144,10 +163,49 @@ pub fn pgq_portfolio_var_es(
     crate::risk::portfolio::pgquant_portfolio_var_es(weights, cov_matrix, confidence, mean_returns)
 }
 
+/// `pgq_` alias for [`crate::risk::es_decomposition::pgquant_es_decomposition`].
+#[pg_extern]
+#[allow(clippy::type_complexity)]
+pub fn pgq_es_decomposition(
+    query: &str,
+    weights: Vec<f64>,
+    confidence: default!(f64, 0.975),
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(asset_index, i32),
+            name!(weight, f64),
+            name!(marginal_es, f64),
+            name!(component_es, f64),
+            name!(pct_es, Option<f64>),
+            name!(portfolio_es, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::risk::es_decomposition::pgquant_es_decomposition(query, weights, confidence)
+}
+
 /// `pgq_` alias for [`crate::risk::ratios::pgquant_sharpe`].
 #[pg_extern]
 pub fn pgq_sharpe(returns: Vec<f64>, risk_free: f64, periods_per_year: i32) -> f64 {
     crate::risk::ratios::pgquant_sharpe(returns, risk_free, periods_per_year)
+}
+
+/// `pgq_` alias for [`crate::risk::ratios::pgquant_probabilistic_sharpe`].
+#[pg_extern]
+pub fn pgq_probabilistic_sharpe(returns: Vec<f64>, benchmark_sharpe: default!(f64, 0.0)) -> f64 {
+    crate::risk::ratios::pgquant_probabilistic_sharpe(returns, benchmark_sharpe)
+}
+
+/// `pgq_` alias for [`crate::risk::sizing::pgquant_kelly_fraction`].
+#[pg_extern]
+pub fn pgq_kelly_fraction(
+    returns: Vec<f64>,
+    risk_free: default!(f64, 0.0),
+) -> TableIterator<'static, (name!(full_kelly, f64), name!(half_kelly, f64))> {
+    crate::risk::sizing::pgquant_kelly_fraction(returns, risk_free)
 }
 
 /// `pgq_` alias for [`crate::risk::ratios::pgquant_sortino`].
@@ -186,6 +244,67 @@ pub fn pgq_information_ratio(
     )
 }
 
+/// `pgq_` alias for [`crate::risk::statistics::pgquant_jarque_bera`].
+#[pg_extern]
+pub fn pgq_jarque_bera(
+    returns: Vec<f64>,
+) -> TableIterator<
+    'static,
+    (
+        name!(statistic, f64),
+        name!(p_value, f64),
+        name!(skewness, f64),
+        name!(excess_kurtosis, f64),
+    ),
+> {
+    crate::risk::statistics::pgquant_jarque_bera(returns)
+}
+
+/// `pgq_` alias for [`crate::risk::stationarity::pgquant_adf_test`].
+#[allow(clippy::type_complexity)]
+#[pg_extern]
+pub fn pgq_adf_test(
+    series: Vec<f64>,
+    lags: default!(i32, 0),
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(statistic, f64),
+            name!(lags, i32),
+            name!(n_obs, i32),
+            name!(critical_1pct, f64),
+            name!(critical_5pct, f64),
+            name!(critical_10pct, f64),
+            name!(stationary_5pct, bool),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::risk::stationarity::pgquant_adf_test(series, lags)
+}
+
+/// `pgq_` alias for [`crate::risk::evt::pgquant_evt_tail`].
+#[allow(clippy::type_complexity)]
+#[pg_extern]
+pub fn pgq_evt_tail(
+    returns: Vec<f64>,
+    threshold: f64,
+    confidence: default!(f64, 0.99),
+) -> TableIterator<
+    'static,
+    (
+        name!(threshold, f64),
+        name!(n_exceedances, i32),
+        name!(sigma, f64),
+        name!(xi, f64),
+        name!(var, f64),
+        name!(es, Option<f64>),
+    ),
+> {
+    crate::risk::evt::pgquant_evt_tail(returns, threshold, confidence)
+}
+
 /// `pgq_` alias for [`crate::risk::var_es::pgquant_var_historical`].
 #[pg_extern]
 pub fn pgq_var_historical(returns: Vec<f64>, confidence: f64) -> f64 {
@@ -196,6 +315,36 @@ pub fn pgq_var_historical(returns: Vec<f64>, confidence: f64) -> f64 {
 #[pg_extern]
 pub fn pgq_es_historical(returns: Vec<f64>, confidence: f64) -> f64 {
     crate::risk::var_es::pgquant_es_historical(returns, confidence)
+}
+
+/// `pgq_` alias for [`crate::risk::var_es::pgquant_var_es_age_weighted`].
+#[pg_extern]
+pub fn pgq_var_es_age_weighted(
+    returns: Vec<f64>,
+    confidence: f64,
+    decay: default!(f64, 0.99),
+) -> TableIterator<'static, (name!(var, f64), name!(es, f64))> {
+    crate::risk::var_es::pgquant_var_es_age_weighted(returns, confidence, decay)
+}
+
+/// `pgq_` alias for [`crate::risk::var_es::pgquant_var_fhs`].
+#[pg_extern]
+pub fn pgq_var_fhs(
+    returns: Vec<f64>,
+    confidence: default!(f64, 0.95),
+    lambda: default!(f64, 0.94),
+) -> f64 {
+    crate::risk::var_es::pgquant_var_fhs(returns, confidence, lambda)
+}
+
+/// `pgq_` alias for [`crate::risk::var_es::pgquant_es_fhs`].
+#[pg_extern]
+pub fn pgq_es_fhs(
+    returns: Vec<f64>,
+    confidence: default!(f64, 0.95),
+    lambda: default!(f64, 0.94),
+) -> f64 {
+    crate::risk::var_es::pgquant_es_fhs(returns, confidence, lambda)
 }
 
 /// `pgq_` alias for [`crate::risk::var_es::pgquant_var_cf`].
@@ -234,6 +383,27 @@ pub fn pgq_es_t(mean: f64, stddev: f64, dof: f64, confidence: f64) -> f64 {
     crate::risk::var_es::pgquant_es_t(mean, stddev, dof, confidence)
 }
 
+/// `pgq_` alias for [`crate::risk::rolling_ratios::pgquant_rolling_sharpe`].
+#[pg_extern]
+pub fn pgq_rolling_sharpe(
+    query: &str,
+    window: default!(i32, 250),
+    risk_free: default!(f64, 0.0),
+    periods_per_year: default!(i32, 252),
+) -> Result<
+    pgrx::iter::TableIterator<
+        'static,
+        (
+            name!(symbol, String),
+            name!(date, pgrx::datum::Date),
+            name!(sharpe, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::risk::rolling_ratios::pgquant_rolling_sharpe(query, window, risk_free, periods_per_year)
+}
+
 /// `pgq_` alias for [`crate::risk::rolling_var_es::pgquant_rolling_var_es`].
 #[pg_extern]
 pub fn pgq_rolling_var_es(
@@ -253,6 +423,47 @@ pub fn pgq_rolling_var_es(
     pgrx::spi::Error,
 > {
     crate::risk::rolling_var_es::pgquant_rolling_var_es(query, window, confidence)
+}
+
+/// `pgq_` alias for [`crate::risk::es_backtest::pgquant_es_backtest`].
+#[allow(clippy::type_complexity)]
+#[pg_extern]
+pub fn pgq_es_backtest(
+    returns: Vec<f64>,
+    var_forecast: Vec<f64>,
+    es_forecast: Vec<f64>,
+    confidence: f64,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(z1, Option<f64>),
+            name!(z2, f64),
+            name!(p_value_z2, Option<f64>),
+            name!(n_exceptions, i32),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::risk::es_backtest::pgquant_es_backtest(returns, var_forecast, es_forecast, confidence)
+}
+
+/// `pgq_` alias for [`crate::risk::statistics::pgquant_ljung_box`].
+#[pg_extern]
+pub fn pgq_ljung_box(
+    returns: Vec<f64>,
+    lags: default!(i32, 10),
+    squared: default!(bool, false),
+) -> TableIterator<
+    'static,
+    (
+        name!(statistic, f64),
+        name!(p_value, f64),
+        name!(lags, i32),
+        name!(n, i32),
+    ),
+> {
+    crate::risk::statistics::pgquant_ljung_box(returns, lags, squared)
 }
 
 /// `pgq_` alias for [`crate::risk::var_backtest::pgquant_var_backtest`].
@@ -385,6 +596,78 @@ pub fn pgq_shrinkage_cov_lw_matrix(
     crate::covariance::core::pgquant_shrinkage_cov_lw_matrix(query)
 }
 
+/// `pgq_` alias for [`crate::covariance::diagnostics_sql::pgquant_covariance_diagnostics`].
+#[pg_extern(strict)]
+#[allow(clippy::type_complexity)]
+pub fn pgq_covariance_diagnostics(
+    cov_matrix: pgrx::Array<'_, f64>,
+) -> TableIterator<
+    'static,
+    (
+        name!(dimension, i32),
+        name!(status, String),
+        name!(is_psd, bool),
+        name!(numerical_rank, i32),
+        name!(min_eigenvalue, f64),
+        name!(max_eigenvalue, f64),
+        name!(condition_number, Option<f64>),
+        name!(relative_tolerance, f64),
+    ),
+> {
+    crate::covariance::diagnostics_sql::pgquant_covariance_diagnostics(cov_matrix)
+}
+
+/// `pgq_` alias for [`crate::covariance::nearest_correlation_sql::pgquant_nearest_correlation`].
+#[pg_extern(strict)]
+pub fn pgq_nearest_correlation(
+    input_matrix: pgrx::Array<'_, f64>,
+    tolerance: default!(f64, 0.000000000001),
+    max_iterations: default!(i32, 4000),
+) -> TableIterator<
+    'static,
+    (
+        name!(corr_matrix, Vec<f64>),
+        name!(iterations, i32),
+        name!(frobenius_distance, f64),
+    ),
+> {
+    crate::covariance::nearest_correlation_sql::pgquant_nearest_correlation(
+        input_matrix,
+        tolerance,
+        max_iterations,
+    )
+}
+
+/// `pgq_` alias for [`crate::covariance::oas::pgquant_shrinkage_cov_oas`].
+#[pg_extern]
+pub fn pgq_shrinkage_cov_oas(
+    query: &str,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(symbol1, String),
+            name!(symbol2, String),
+            name!(covariance, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::covariance::oas::pgquant_shrinkage_cov_oas(query)
+}
+
+/// `pgq_` alias for [`crate::covariance::oas::pgquant_shrinkage_cov_oas_matrix`].
+#[allow(clippy::type_complexity)]
+#[pg_extern]
+pub fn pgq_shrinkage_cov_oas_matrix(
+    query: &str,
+) -> Result<
+    TableIterator<'static, (name!(symbols, Vec<String>), name!(cov_matrix, Vec<f64>))>,
+    pgrx::spi::Error,
+> {
+    crate::covariance::oas::pgquant_shrinkage_cov_oas_matrix(query)
+}
+
 /// `pgq_` alias for [`crate::covariance::ewma::pgquant_ewma_cov`].
 #[pg_extern]
 pub fn pgq_ewma_cov(
@@ -515,6 +798,66 @@ pub fn pgq_factor_regression(
     crate::factors::regression::pgquant_factor_regression(asset_returns, factor_returns, n_factors)
 }
 
+/// Short alias for Newey-West HAC factor regression.
+#[allow(clippy::type_complexity)]
+#[pg_extern]
+pub fn pgq_factor_regression_hac(
+    asset_returns: Vec<f64>,
+    factor_returns: Vec<f64>,
+    n_factors: i32,
+    max_lag: i32,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(term, String),
+            name!(estimate, f64),
+            name!(std_error, f64),
+            name!(t_stat, f64),
+            name!(p_value, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::factors::regression::pgquant_factor_regression_hac(
+        asset_returns,
+        factor_returns,
+        n_factors,
+        max_lag,
+    )
+}
+
+/// Date-aware HAC regression overload.
+#[allow(clippy::type_complexity)]
+#[pg_extern(name = "pgq_factor_regression_hac")]
+pub fn pgq_factor_regression_hac_dated(
+    asset_returns: Vec<f64>,
+    factor_returns: Vec<f64>,
+    n_factors: i32,
+    max_lag: i32,
+    dates: Vec<Option<pgrx::datum::Date>>,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(term, String),
+            name!(estimate, f64),
+            name!(std_error, f64),
+            name!(t_stat, f64),
+            name!(p_value, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::factors::regression::pgquant_factor_regression_hac_dated(
+        asset_returns,
+        factor_returns,
+        n_factors,
+        max_lag,
+        dates,
+    )
+}
+
 /// `pgq_` alias for [`crate::factors::regression::pgquant_factor_regression_stats`].
 #[allow(clippy::type_complexity)]
 #[pg_extern]
@@ -633,6 +976,24 @@ pub fn pgq_mv_optimize_unconstrained(
 #[pg_extern]
 pub fn pgq_risk_parity_optimize(cov_matrix: Vec<f64>) -> Result<Vec<f64>, pgrx::spi::Error> {
     crate::optimization::risk_parity::pgquant_risk_parity_optimize(cov_matrix)
+}
+
+/// `pgq_` alias for [`crate::optimization::mdp_sql::pgquant_mdp_optimize`].
+#[pg_extern(strict)]
+pub fn pgq_mdp_optimize(
+    cov_matrix: pgrx::Array<'_, f64>,
+) -> Result<TableIterator<'static, (name!(asset_index, i32), name!(weight, f64))>, pgrx::spi::Error>
+{
+    crate::optimization::mdp_sql::pgquant_mdp_optimize(cov_matrix)
+}
+
+/// `pgq_` alias for [`crate::optimization::risk_budget_sql::pgquant_risk_budget_optimize`].
+#[pg_extern(strict)]
+pub fn pgq_risk_budget_optimize(
+    cov_matrix: pgrx::Array<'_, f64>,
+    risk_budgets: pgrx::Array<'_, f64>,
+) -> Vec<f64> {
+    crate::optimization::risk_budget_sql::pgquant_risk_budget_optimize(cov_matrix, risk_budgets)
 }
 
 /// `pgq_` alias for [`crate::optimization::hrp::pgquant_hrp_optimize`].
@@ -997,6 +1358,32 @@ mod tests {
         .unwrap();
         assert_eq!(var, var_alias);
 
+        let fhs_aliases_match = Spi::get_one::<bool>(
+            "SELECT
+                pgquant_var_fhs(ARRAY[0.02,-0.04,-0.01]::float8[])
+                = pgq_var_fhs(ARRAY[0.02,-0.04,-0.01]::float8[])
+                AND
+                pgquant_es_fhs(ARRAY[0.02,-0.04,-0.01]::float8[])
+                = pgq_es_fhs(ARRAY[0.02,-0.04,-0.01]::float8[])
+                AND
+                pgquant_var_fhs(
+                    ARRAY[0.02,-0.04,-0.01]::float8[], 0.5, 0.5
+                )
+                = pgq_var_fhs(
+                    ARRAY[0.02,-0.04,-0.01]::float8[], 0.5, 0.5
+                )
+                AND
+                pgquant_es_fhs(
+                    ARRAY[0.02,-0.04,-0.01]::float8[], 0.5, 0.5
+                )
+                = pgq_es_fhs(
+                    ARRAY[0.02,-0.04,-0.01]::float8[], 0.5, 0.5
+                )",
+        )
+        .unwrap();
+
+        assert_eq!(fhs_aliases_match, Some(true));
+
         let ewma: Vec<f64> =
             Spi::get_one::<Vec<f64>>("SELECT pgquant_ewma_vol(ARRAY[0.01,-0.02,0.005], 0.94)")
                 .unwrap()
@@ -1098,4 +1485,149 @@ mod tests {
             "pgq_rolling_var_es rows differ from pgquant_rolling_var_es"
         );
     }
+}
+
+/// `pgq_` alias for [`crate::covariance::rmt::pgquant_cov_rmt`].
+#[pg_extern]
+pub fn pgq_cov_rmt(
+    query: &str,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(symbol1, String),
+            name!(symbol2, String),
+            name!(covariance, f64),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::covariance::rmt::pgquant_cov_rmt(query)
+}
+
+/// `pgq_` alias for [`crate::covariance::rmt::pgquant_rmt_spectrum`].
+#[allow(clippy::type_complexity)]
+#[pg_extern]
+pub fn pgq_rmt_spectrum(
+    query: &str,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(lambda_plus, f64),
+            name!(n_signal, i32),
+            name!(n_noise, i32),
+            name!(n_symbols, i32),
+            name!(n_dates, i32),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::covariance::rmt::pgquant_rmt_spectrum(query)
+}
+
+/// `pgq_` alias for [`crate::fixed_income::bond::pgquant_bond_price`].
+#[pg_extern(immutable, parallel_safe)]
+pub fn pgq_bond_price(face: f64, coupon_rate: f64, ytm: f64, years: f64, freq: i32) -> f64 {
+    crate::fixed_income::bond::pgquant_bond_price(face, coupon_rate, ytm, years, freq)
+}
+
+/// `pgq_` alias for [`crate::fixed_income::bond::pgquant_bond_ytm`].
+#[pg_extern(immutable, parallel_safe)]
+pub fn pgq_bond_ytm(price: f64, face: f64, coupon_rate: f64, years: f64, freq: i32) -> f64 {
+    crate::fixed_income::bond::pgquant_bond_ytm(price, face, coupon_rate, years, freq)
+}
+
+/// `pgq_` alias for [`crate::fixed_income::bond::pgquant_bond_duration`].
+#[pg_extern(immutable, parallel_safe)]
+pub fn pgq_bond_duration(
+    face: f64,
+    coupon_rate: f64,
+    ytm: f64,
+    years: f64,
+    freq: i32,
+) -> TableIterator<
+    'static,
+    (
+        name!(macaulay, f64),
+        name!(modified, f64),
+        name!(convexity, f64),
+    ),
+> {
+    crate::fixed_income::bond::pgquant_bond_duration(face, coupon_rate, ytm, years, freq)
+}
+
+#[pg_extern]
+pub fn pgq_ns_yield(tau: f64, beta0: f64, beta1: f64, beta2: f64, lambda: f64) -> f64 {
+    crate::fixed_income::yield_curve::pgquant_ns_yield(tau, beta0, beta1, beta2, lambda)
+}
+
+#[pg_extern]
+pub fn pgq_ns_fit(
+    maturities: Vec<f64>,
+    yields: Vec<f64>,
+) -> TableIterator<
+    'static,
+    (
+        name!(beta0, f64),
+        name!(beta1, f64),
+        name!(beta2, f64),
+        name!(lambda, f64),
+        name!(rmse, f64),
+    ),
+> {
+    crate::fixed_income::yield_curve::pgquant_ns_fit(maturities, yields)
+}
+
+#[pg_extern]
+pub fn pgq_nss_yield(
+    tau: f64,
+    beta0: f64,
+    beta1: f64,
+    beta2: f64,
+    beta3: f64,
+    lambda1: f64,
+    lambda2: f64,
+) -> f64 {
+    crate::fixed_income::yield_curve::pgquant_nss_yield(
+        tau, beta0, beta1, beta2, beta3, lambda1, lambda2,
+    )
+}
+
+#[pg_extern]
+pub fn pgq_nss_fit(
+    maturities: Vec<f64>,
+    yields: Vec<f64>,
+) -> TableIterator<
+    'static,
+    (
+        name!(beta0, f64),
+        name!(beta1, f64),
+        name!(beta2, f64),
+        name!(beta3, f64),
+        name!(lambda1, f64),
+        name!(lambda2, f64),
+        name!(rmse, f64),
+    ),
+> {
+    crate::fixed_income::yield_curve::pgquant_nss_fit(maturities, yields)
+}
+
+#[pg_extern(immutable, parallel_safe)]
+pub fn pgq_bootstrap_curve(
+    maturities: Vec<f64>,
+    coupons: Vec<f64>,
+    prices: Vec<f64>,
+    frequency: default!(i32, 2),
+) -> TableIterator<
+    'static,
+    (
+        name!(maturity, f64),
+        name!(zero_rate, f64),
+        name!(discount_factor, f64),
+    ),
+> {
+    crate::fixed_income::curve_bootstrap::pgquant_bootstrap_curve(
+        maturities, coupons, prices, frequency,
+    )
 }

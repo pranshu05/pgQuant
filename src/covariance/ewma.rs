@@ -104,8 +104,12 @@ pub fn compute_ewma_cov_from_matrix(
 }
 
 /// Shared pipeline for the EWMA covariance SQL functions.
-pub(crate) fn compute_ewma_cov_internal(query: &str, lambda: f64) -> CovInternalResult {
-    let (symbols, returns_matrix) = match fetch_and_align_returns(query, 2)? {
+pub(crate) fn compute_ewma_cov_internal(
+    query: &str,
+    lambda: f64,
+    function_name: &str,
+) -> CovInternalResult {
+    let (symbols, returns_matrix) = match fetch_and_align_returns(query, 2, function_name)? {
         Some(res) => res,
         None => return Ok(None),
     };
@@ -139,7 +143,7 @@ pub fn pgquant_ewma_cov(
     >,
     pgrx::spi::Error,
 > {
-    match compute_ewma_cov_internal(query, lambda)? {
+    match compute_ewma_cov_internal(query, lambda, "pgquant_ewma_cov")? {
         Some((symbols, cov_matrix)) => {
             Ok(TableIterator::new(flatten_cov_matrix(symbols, cov_matrix)))
         }
@@ -159,7 +163,7 @@ pub fn pgquant_ewma_cov_matrix(
     TableIterator<'static, (name!(symbols, Vec<String>), name!(cov_matrix, Vec<f64>))>,
     pgrx::spi::Error,
 > {
-    match compute_ewma_cov_internal(query, lambda)? {
+    match compute_ewma_cov_internal(query, lambda, "pgquant_ewma_cov_matrix")? {
         Some((symbols, cov_matrix)) => {
             let (syms, flat_cov) = flatten_cov_matrix_1d(symbols, cov_matrix);
             Ok(TableIterator::new(std::iter::once((syms, flat_cov))))
@@ -329,6 +333,87 @@ mod unit_tests {
 #[cfg(feature = "pg_test")]
 #[pg_schema]
 mod tests {
+
+    #[pg_test(error = "value column cannot be null")]
+    fn test_pgquant_ewma_cov_rejects_null() {
+        let query = "
+            SELECT s::text, DATE '2026-01-01' + i,
+                CASE WHEN s = 'A' AND i = 1
+                    THEN NULL::float8
+                    ELSE (i * factor)::float8
+                END
+            FROM (VALUES ('A', 1), ('B', 2), ('C', -1))
+                AS assets(s, factor)
+            CROSS JOIN generate_series(0, 2) AS dates(i)
+        ";
+        let _ = super::pgquant_ewma_cov(query, 0.94).unwrap();
+    }
+
+    #[pg_test(error = "pgquant_ewma_cov_matrix: Returns must contain only finite values")]
+    fn test_pgquant_ewma_cov_matrix_rejects_infinity() {
+        let query = "
+            SELECT s::text, DATE '2026-01-01' + i,
+                CASE WHEN s = 'A' AND i = 1
+                    THEN 'Infinity'::float8
+                    ELSE (i * factor)::float8
+                END
+            FROM (VALUES ('A', 1), ('B', 2), ('C', -1))
+                AS assets(s, factor)
+            CROSS JOIN generate_series(0, 2) AS dates(i)
+        ";
+        let _ = super::pgquant_ewma_cov_matrix(query, 0.94).unwrap();
+    }
+
+    #[pg_test(error = "pgquant_ewma_cov: Returns must contain only finite values")]
+    fn test_pgquant_ewma_cov_rejects_nan() {
+        let query = "
+            SELECT s::text, DATE '2026-01-01' + i,
+                CASE WHEN s = 'A' AND i = 1
+                    THEN 'NaN'::float8
+                    ELSE (i * factor)::float8
+                END
+            FROM (VALUES ('A', 1), ('B', 2), ('C', -1))
+                AS assets(s, factor)
+            CROSS JOIN generate_series(0, 2) AS dates(i)
+        ";
+
+        let _ = super::pgquant_ewma_cov(query, 0.94).unwrap();
+    }
+
+    #[pg_test(error = "pgquant_ewma_cov: duplicate symbol/date pair for A on 2026-01-01")]
+    fn test_pgquant_ewma_cov_rejects_duplicate_symbol_date() {
+        let query = "SELECT s::text, DATE '2026-01-01' + i, r::float8
+            FROM (VALUES
+                (1, 'A', 0, 0.01),
+                (2, 'B', 0, 0.02),
+                (3, 'A', 1, 0.03),
+                (4, 'B', 1, 0.04),
+                (5, 'A', 2, 0.02),
+                (6, 'B', 2, 0.01),
+                (7, 'A', 0, 0.05)
+            ) AS v(ord, s, i, r)
+            ORDER BY ord";
+
+        let _ = super::pgquant_ewma_cov(query, 0.94).unwrap();
+    }
+
+    #[pg_test(error = "pgquant_ewma_cov_matrix: duplicate symbol/date pair for A on 2026-01-01")]
+    fn test_pgquant_ewma_cov_matrix_rejects_duplicate_symbol_date() {
+        let query = "SELECT s::text, DATE '2026-01-01' + i, r::float8
+            FROM (VALUES
+                (1, 'A', 0, 0.01),
+                (2, 'B', 0, 0.02),
+                (3, 'A', 1, 0.03),
+                (4, 'B', 1, 0.04),
+                (5, 'A', 2, 0.02),
+                (6, 'B', 2, 0.01),
+                (7, 'A', 0, 0.05)
+            ) AS v(ord, s, i, r)
+            ORDER BY ord";
+
+        let _ = super::pgquant_ewma_cov_matrix(query, 0.94).unwrap();
+    }
+
     use super::{pgquant_ewma_cov, pgquant_ewma_cov_matrix};
     use pgrx::prelude::*;
 

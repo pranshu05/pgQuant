@@ -1,7 +1,9 @@
 use pgrx::prelude::*;
 
-use super::black_scholes::{bs_d1_d2, validate_bs_inputs};
-use super::{norm_cdf, norm_pdf};
+use super::black_scholes::{
+    forward_moneyness, price_cdf, scaled_product_ratio, validate_bs_inputs,
+};
+use super::norm_pdf;
 
 /// The five first-order Black-Scholes-Merton Greeks.
 ///
@@ -14,6 +16,80 @@ pub struct BsGreeks {
     pub vega: Option<f64>,
     pub theta: Option<f64>,
     pub rho: Option<f64>,
+}
+
+const LOG_SQRT_2PI: f64 = 0.9189385332046727;
+
+fn log_cdf(x: f64, probability: f64) -> f64 {
+    if probability.is_normal() {
+        return probability.ln();
+    }
+
+    // Recover the normal tail with a Mills-ratio continued fraction
+    // when the CDF is no longer representable as a normal float.
+    let a = -x;
+    let mut fraction = 0.0;
+
+    for n in (1..=16).rev() {
+        fraction = n as f64 / (a + fraction);
+    }
+
+    -0.5 * a * a - LOG_SQRT_2PI - (a + fraction).ln()
+}
+
+fn log_weighted_ratio(discount: f64, weight: f64, factors: [f64; 2], denominators: &[f64]) -> f64 {
+    if factors.contains(&0.0) {
+        return f64::NEG_INFINITY;
+    }
+
+    let numerator = factors[0].ln() + factors[1].ln();
+    let denominator: f64 = denominators.iter().map(|x| x.ln()).sum();
+
+    discount + weight + numerator - denominator
+}
+
+// Each pair contains the ordinary value and its logarithm.
+fn weighted_ratio(
+    discount: (f64, f64),
+    weight: (f64, f64),
+    factors: [f64; 2],
+    denominators: &[f64],
+) -> f64 {
+    if discount.0.is_normal() && weight.0.is_normal() {
+        return scaled_product_ratio(
+            &[factors[0], factors[1], discount.0, weight.0],
+            denominators,
+        );
+    }
+
+    log_weighted_ratio(discount.1, weight.1, factors, denominators).exp()
+}
+
+// Sum signed theta terms without materializing overflowing magnitudes.
+fn sum_theta(terms: [(f64, f64); 3]) -> f64 {
+    if terms.iter().any(|term| term.1.is_nan()) {
+        return f64::NAN;
+    }
+
+    let scale = terms
+        .iter()
+        .map(|term| term.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+
+    if scale == f64::NEG_INFINITY {
+        return 0.0;
+    }
+
+    if !scale.is_finite() {
+        return f64::NAN;
+    }
+
+    let sum: f64 = terms
+        .iter()
+        .map(|&(sign, magnitude)| sign * (magnitude - scale).exp())
+        .sum();
+
+    (scale + sum.abs().ln()).exp().copysign(sum)
 }
 
 /// Standalone mathematical computation for the Black-Scholes-Merton Greeks
@@ -34,6 +110,9 @@ pub struct BsGreeks {
 ///   `delta`, `theta` and `rho` take their deterministic step-function
 ///   limits, with ITM meaning `S·e^-qT > K·e^-rT` for a call and the mirror
 ///   for a put.
+/// - `theta` overflow is intentionally asymmetric: a negative overflow
+///   saturates to `-∞`, while a positive overflow returns an error instead
+///   of returning `+∞`.
 ///
 /// Inputs follow the [`validate_bs_inputs`] conventions.
 pub fn compute_bs_greeks(
@@ -110,62 +189,87 @@ pub fn compute_bs_greeks(
         });
     }
 
-    // Extreme inputs: the quadratic term of d1 (or sigma·sqrt(T)) overflows.
-    // At the sigma -> infinity limit the Greeks are
-    //   call: delta = e^-qT, gamma = 0, vega = 0, theta = q·S·e^-qT, rho = 0
-    //   put:  delta = 0,       gamma = 0, vega = 0, theta = r·K·e^-rT,
-    //         rho = -T·K·e^-rT
-    // Non-finite discount factors have no meaningful limit and error.
-    let total = (rate - dividend_yield + 0.5 * volatility * volatility) * time;
-    let denom = volatility * sqrt_t;
-    if !denom.is_finite() || total.is_infinite() {
-        if total > 0.0 && df_q.is_finite() && df_r.is_finite() {
-            return Ok(BsGreeks {
-                delta: Some(if is_call { df_q } else { 0.0 }),
-                gamma: Some(0.0),
-                vega: Some(0.0),
-                theta: Some(if is_call {
-                    dividend_yield * spot * df_q
-                } else {
-                    rate * strike * df_r
-                }),
-                rho: Some(if is_call { 0.0 } else { -time * strike * df_r }),
-            });
-        }
+    let v = volatility * sqrt_t;
+
+    if !df_q.is_finite() || !df_r.is_finite() {
         return Err("Option price overflowed: inputs are too extreme");
     }
 
-    let (d1, d2) = bs_d1_d2(spot, strike, time, rate, volatility, dividend_yield);
-    let nd1 = norm_cdf(d1);
-    let nd2 = norm_cdf(d2);
-    let pdf_d1 = norm_pdf(d1);
-
-    let delta = if is_call {
-        df_q * nd1
+    let (d1, d2) = if v.is_infinite() {
+        (f64::INFINITY, f64::NEG_INFINITY)
     } else {
-        df_q * (nd1 - 1.0)
-    };
-    let gamma = df_q * pdf_d1 / (spot * volatility * sqrt_t);
-    let vega = spot * df_q * pdf_d1 * sqrt_t;
+        let m = forward_moneyness(spot, strike, rate, dividend_yield, time);
+        let carry = rate - dividend_yield;
 
-    let common_theta = -spot * df_q * pdf_d1 * volatility / (2.0 * sqrt_t);
-    let theta = if is_call {
-        common_theta - rate * strike * df_r * nd2 + dividend_yield * spot * df_q * nd1
-    } else {
-        common_theta + rate * strike * df_r * norm_cdf(-d2)
-            - dividend_yield * spot * df_q * norm_cdf(-d1)
+        if m.is_nan() {
+            return Err("Option price overflowed: inputs are too extreme");
+        }
+
+        let x = if v.is_normal() || m.is_infinite() {
+            m / v
+        } else if spot == strike && carry.is_finite() {
+            scaled_product_ratio(&[carry.abs(), sqrt_t], &[volatility]).copysign(carry)
+        } else {
+            scaled_product_ratio(&[m.abs()], &[volatility, sqrt_t]).copysign(m)
+        };
+
+        (x + 0.5 * v, x - 0.5 * v)
     };
 
-    let rho = if is_call {
-        time * strike * df_r * nd2
-    } else {
-        -time * strike * df_r * norm_cdf(-d2)
-    };
+    let sign = if is_call { 1.0 } else { -1.0 };
+
+    let nd1 = price_cdf(sign * d1);
+    let nd2 = price_cdf(sign * d2);
+
+    let cdf1 = (nd1, log_cdf(sign * d1, nd1));
+    let cdf2 = (nd2, log_cdf(sign * d2, nd2));
+
+    let pdf = (norm_pdf(d1), -0.5 * d1 * d1 - LOG_SQRT_2PI);
+
+    let discount_q = (df_q, -dividend_yield * time);
+    let discount_r = (df_r, -rate * time);
+
+    let delta = sign * weighted_ratio(discount_q, cdf1, [1.0, 1.0], &[]);
+
+    let gamma = weighted_ratio(discount_q, pdf, [1.0, 1.0], &[spot, volatility, sqrt_t]);
+
+    let vega = weighted_ratio(discount_q, pdf, [spot, sqrt_t], &[]);
+
+    let decay = weighted_ratio(discount_q, pdf, [spot, volatility], &[2.0, sqrt_t]);
+
+    let interest = weighted_ratio(discount_r, cdf2, [strike, rate.abs()], &[]);
+
+    let dividend = weighted_ratio(discount_q, cdf1, [spot, dividend_yield.abs()], &[]);
+
+    let interest_sign = -sign * rate.signum();
+    let dividend_sign = sign * dividend_yield.signum();
+
+    let mut theta = -decay + interest_sign * interest + dividend_sign * dividend;
+
+    if !theta.is_finite() {
+        theta = sum_theta([
+            (
+                -1.0,
+                log_weighted_ratio(discount_q.1, pdf.1, [spot, volatility], &[2.0, sqrt_t]),
+            ),
+            (
+                interest_sign,
+                log_weighted_ratio(discount_r.1, cdf2.1, [strike, rate.abs()], &[]),
+            ),
+            (
+                dividend_sign,
+                log_weighted_ratio(discount_q.1, cdf1.1, [spot, dividend_yield.abs()], &[]),
+            ),
+        ]);
+    }
+
+    let rho = sign * weighted_ratio(discount_r, cdf2, [strike, time], &[]);
 
     if !delta.is_finite()
         || !gamma.is_finite()
         || !vega.is_finite()
-        || !theta.is_finite()
+        || theta.is_nan()
+        || theta == f64::INFINITY
         || !rho.is_finite()
     {
         return Err("Option price overflowed: inputs are too extreme");
@@ -199,7 +303,9 @@ pub fn compute_bs_greeks(
 /// delta per $1 spot, gamma per $1², vega per 1.0 vol, rho per 1.0 rate.
 /// theta uses the time-decay convention (`theta = -∂price/∂T`, per year).
 /// Divide vega/rho by 100 for per-1% sensitivity and theta by 365 for a
-/// daily value.
+/// daily value. Theta overflow is asymmetric: negative infinity is returned
+/// when its magnitude exceeds the double range, while positive infinity
+/// raises an overflow error.
 #[allow(clippy::type_complexity)]
 #[pg_extern]
 pub fn pgquant_bs_greeks(
@@ -250,6 +356,278 @@ pub fn pgquant_bs_greeks(
 mod unit_tests {
     use super::*;
     use crate::derivatives::black_scholes::compute_bs_price;
+
+    // Expected values come from a high-precision evaluation of the formulas.
+    fn check_extreme_greeks(inputs: [f64; 6], is_call: bool, expected: [f64; 5]) {
+        let [spot, strike, time, rate, volatility, dividend_yield] = inputs;
+
+        let g = compute_bs_greeks(
+            spot,
+            strike,
+            time,
+            rate,
+            volatility,
+            is_call,
+            dividend_yield,
+        )
+        .unwrap();
+
+        for (name, actual, expected) in [
+            ("delta", g.delta.unwrap(), expected[0]),
+            ("gamma", g.gamma.unwrap(), expected[1]),
+            ("vega", g.vega.unwrap(), expected[2]),
+            ("theta", g.theta.unwrap(), expected[3]),
+            ("rho", g.rho.unwrap(), expected[4]),
+        ] {
+            if expected == 0.0 {
+                assert_eq!(actual, 0.0, "{name}");
+            } else {
+                assert!(
+                    actual.is_finite() && (actual / expected - 1.0).abs() <= 1e-10,
+                    "{name}: expected {expected:e}, got {actual:e}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_greeks_adversarial_large_discounted_spot() {
+        check_extreme_greeks(
+            [1e308, 1e308, 1.0, 10.0, 0.2, 10.0],
+            true,
+            [
+                2.450814589621122e-5,
+                9.01080888724535e-313,
+                1.802161777449577e303,
+                3.436145852192626e303,
+                2.089178386627364e303,
+            ],
+        );
+    }
+
+    #[test]
+    fn test_greeks_adversarial_total_vol_underflow() {
+        check_extreme_greeks(
+            [1e308, 1e308, 1e-300, 0.0, 1e-200, 0.0],
+            true,
+            [
+                0.5,
+                3.989422804014326e41,
+                3.989422804014327e157,
+                -1.994711402007163e257,
+                5e7,
+            ],
+        );
+    }
+
+    #[test]
+    fn test_greeks_adversarial_carry_underflow() {
+        check_extreme_greeks(
+            [1e308, 1e308, 1e-310, 1e-155, 1e-310, 0.0],
+            true,
+            [
+                0.8413447460685434,
+                2.419707245191441e156,
+                2.419707245191426e152,
+                -9.623301083281147e152,
+                0.008413447460685407,
+            ],
+        );
+    }
+
+    #[test]
+    fn test_greeks_adversarial_scaled_density_tail() {
+        check_extreme_greeks(
+            [1e308, 3.422394225150394e304, 1.0, 0.0, 0.2, 0.0],
+            false,
+            [
+                0.0,
+                0.0,
+                1.463270250838285e-40,
+                -1.463270250838286e-41,
+                -3.674241800104878e-42,
+            ],
+        );
+    }
+
+    #[test]
+    fn test_greeks_adversarial_discount_underflow() {
+        check_extreme_greeks(
+            [1e308, 1e308, 1.0, 750.0, 0.2, 750.0],
+            true,
+            [
+                0.0,
+                0.0,
+                7.548786907501319e-19,
+                1.135_345_110_471_08e-16,
+                8.751_024_824_600_48e-19,
+            ],
+        );
+    }
+
+    #[test]
+    fn test_greeks_adversarial_opposite_carry() {
+        check_extreme_greeks(
+            [100.0, 100.0, 1e-308, 1e308, 1e154, -1e308],
+            false,
+            [
+                -0.01687962041586949,
+                4.764686071543709e-4,
+                4.764686071543708e-154,
+                1.763318592716653e308,
+                -2.457699586901558e-308,
+            ],
+        );
+    }
+
+    #[test]
+    fn test_greeks_extreme_finite_total_volatility() {
+        for (is_call, delta, rho) in [
+            (true, 0.6914624612740128, 3.083e-321),
+            (false, -0.3085375387259872, -6.917e-321),
+        ] {
+            let g = compute_bs_greeks(1e-10, 1e-10, 1e-310, 0.0, 1e155, is_call, 0.0).unwrap();
+
+            for (actual, expected) in [
+                (g.delta.unwrap(), delta),
+                (g.gamma.unwrap(), 3.520_653_267_643_001e9),
+                (g.vega.unwrap(), 3.520653267642991e-166),
+                (g.theta.unwrap(), -1.7603266338215008e299),
+            ] {
+                assert!((actual / expected - 1.0).abs() < 1e-12);
+            }
+
+            assert!((g.rho.unwrap() - rho).abs() <= f64::from_bits(1));
+        }
+    }
+
+    #[test]
+    fn test_greeks_extreme_theta_overflow() {
+        let g = compute_bs_greeks(100.0, 100.0, 1e-310, 0.0, 1e155, true, 0.0).unwrap();
+
+        assert!((g.delta.unwrap() - 0.6914624612740128).abs() < 1e-14);
+        assert!((g.gamma.unwrap() - 0.0035206532676430015).abs() < 1e-15);
+        assert_eq!(g.theta, Some(f64::NEG_INFINITY));
+    }
+
+    #[test]
+    fn test_greeks_extreme_put_delta_tail() {
+        let g = compute_bs_greeks(1000.0, 100.0, 1.0, 0.0, 0.2, false, 0.0).unwrap();
+
+        let expected = -1.77141606889134e-31;
+        assert!((g.delta.unwrap() / expected - 1.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_greeks_deep_tail_does_not_collapse_to_zero() {
+        // d1 = -12: the normal CDF is about 1.78e-33, well within the
+        // representable range, so the call's deep-tail Greeks must stay nonzero.
+        let strike = 100.0 * 2.42_f64.exp();
+        let g = compute_bs_greeks(100.0, strike, 1.0, 0.0, 0.2, true, 0.0).unwrap();
+
+        for (name, actual, expected) in [
+            ("delta", g.delta.unwrap(), 1.7764821120777016e-33),
+            ("gamma", g.gamma.unwrap(), 1.0731918678315303e-33),
+            ("vega", g.vega.unwrap(), 2.1463837356630605e-30),
+            ("theta", g.theta.unwrap(), -2.1463837356630604e-31),
+            ("rho", g.rho.unwrap(), 1.7477412476211904e-31),
+        ] {
+            assert!(actual != 0.0, "{name} collapsed to zero");
+            assert!(
+                (actual / expected - 1.0).abs() < 1e-10,
+                "{name}: expected {expected:e}, got {actual:e}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_greeks_theta_overflow_asymmetry() {
+        // Positive theta overflow is rejected while the mirror-image put
+        // saturates to negative infinity and returns its other Greeks.
+        let err = compute_bs_greeks(100.0, 100.0, 1e-310, 0.0, 1e153, true, 1e308).unwrap_err();
+        assert_eq!(err, "Option price overflowed: inputs are too extreme");
+
+        let put = compute_bs_greeks(100.0, 100.0, 1e-310, 0.0, 1e153, false, 1e308).unwrap();
+        assert_eq!(put.theta, Some(f64::NEG_INFINITY));
+        assert!(put.delta.unwrap().is_finite());
+        assert!(put.gamma.unwrap().is_finite());
+        assert!(put.vega.unwrap().is_finite());
+        assert!(put.rho.unwrap().is_finite());
+    }
+
+    #[test]
+    fn test_finite_differences_small_volatility_and_deep_tail() {
+        for (strike, volatility, h, hv, hr) in [
+            (100.0, 1e-8, 1e-8, 1e-10, 1e-10),
+            (1000.0, 0.2, 1e-3, 1e-6, 1e-6),
+        ] {
+            let spot = 100.0;
+            let time = 1.0;
+            let rate = 0.0;
+            let q = 0.0;
+
+            let g = compute_bs_greeks(spot, strike, time, rate, volatility, true, q).unwrap();
+
+            let price = |s, t, r, v| compute_bs_price(s, strike, t, r, v, true, q).unwrap();
+
+            let h = (spot + h) - spot;
+            let p = price(spot, time, rate, volatility);
+            let up = price(spot + h, time, rate, volatility);
+            let down = price(spot - h, time, rate, volatility);
+
+            let delta = (up - down) / (2.0 * h);
+            let gamma = (up - 2.0 * p + down) / (h * h);
+
+            let vega = (price(spot, time, rate, volatility + hv)
+                - price(spot, time, rate, volatility - hv))
+                / (2.0 * hv);
+
+            let ht = 1e-4;
+            let theta = (price(spot, time - ht, rate, volatility)
+                - price(spot, time + ht, rate, volatility))
+                / (2.0 * ht);
+
+            let rho = (price(spot, time, rate + hr, volatility)
+                - price(spot, time, rate - hr, volatility))
+                / (2.0 * hr);
+
+            for (name, actual, numerical) in [
+                ("delta", g.delta.unwrap(), delta),
+                ("gamma", g.gamma.unwrap(), gamma),
+                ("vega", g.vega.unwrap(), vega),
+                ("theta", g.theta.unwrap(), theta),
+                ("rho", g.rho.unwrap(), rho),
+            ] {
+                assert!(
+                    (numerical / actual - 1.0).abs() < 1e-4,
+                    "{name}: strike={strike}, analytic={actual:e}, numerical={numerical:e}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_finite_differences_extreme_volatility() {
+        let spot = 100.0;
+        let strike = 100.0;
+        let time = 1e-310;
+        let volatility = 1e155;
+
+        let g = compute_bs_greeks(spot, strike, time, 0.0, volatility, true, 0.0).unwrap();
+
+        let price = |s| compute_bs_price(s, strike, time, 0.0, volatility, true, 0.0).unwrap();
+
+        let h = (spot + 0.01) - spot;
+        let p = price(spot);
+        let up = price(spot + h);
+        let down = price(spot - h);
+
+        let delta = (up - down) / (2.0 * h);
+        let gamma = (up - 2.0 * p + down) / (h * h);
+
+        assert!((delta / g.delta.unwrap() - 1.0).abs() < 1e-5);
+        assert!((gamma / g.gamma.unwrap() - 1.0).abs() < 1e-5);
+    }
 
     #[test]
     fn test_finite_differences_match_price_function() {
@@ -491,6 +869,19 @@ mod unit_tests {
 mod tests {
     use super::{compute_bs_greeks, pgquant_bs_greeks};
     use pgrx::prelude::*;
+
+    #[pg_test]
+    fn test_greeks_extreme_total_volatility_sql() {
+        let delta = Spi::get_one::<f64>(
+            "SELECT delta FROM pgquant_bs_greeks(
+                1e-10, 1e-10, 1e-310, 0, 1e155, 'call'
+            )",
+        )
+        .unwrap()
+        .unwrap();
+
+        assert!((delta - 0.6914624612740128).abs() < 1e-14);
+    }
 
     #[pg_test]
     fn test_pgquant_bs_greeks_matches_rust_computation() {

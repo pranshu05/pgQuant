@@ -38,11 +38,13 @@ The window is maintained with mergeable centred moments rather than a subtractiv
 
 An exponentially weighted moving average keeps a running variance estimate and updates it with each new return:
 
-`var_t = lambda * var_t-1 + (1 - lambda) * r_t^2`
+`var_t = lambda * var_t-1 + (1 - lambda) * r_t-1^2`
 
 `lambda` is the decay. At `0.94`, the RiskMetrics default, a return's weight halves roughly every eleven periods, so the estimate tracks recent turbulence instead of averaging it away. Lower `lambda` reacts faster and is noisier; higher `lambda` is smoother and slower.
 
-The recursion needs a starting variance. pgQuant seeds it with the sample variance of the whole array rather than zero, which avoids the first few estimates being dragged towards nothing.
+Both EWMA functions initialize variance with the first squared return (`r[0] * r[0]`). For a fixed lambda, appending additional returns does not change previously calculated volatility values. This makes the volatility series prefix-stable.
+
+One consequence of that seed is worth knowing so it does not read as a bug: the first update applies `r[0]^2` again to a variance that is already `r[0]^2`, so the first two entries are always identical, `vols[0] == vols[1] == |r[0]|`. The series only starts to move on the third entry, when `r[1]^2` first enters.
 
 ### `pgquant_ewma_vol(returns DOUBLE PRECISION[], lambda DOUBLE PRECISION)`
 - **Arguments:**
@@ -54,13 +56,13 @@ The recursion needs a starting variance. pgQuant seeds it with the sample varian
   SELECT round(v::numeric, 7) AS ewma_vol
   FROM unnest(pgquant_ewma_vol(ARRAY[0.01, -0.02, 0.015]::double precision[], 0.94)) AS v;
   ```
-  The first entry is `0.0185157`: the seeded variance `0.000358333` blended once with the first squared return `0.0001`, then square-rooted. Each later entry depends on the ones before it, so the series is order-dependent in a way a rolling window is not.
+  The first entry is `0.0100000`, the square root of the initial variance `0.0001`, and the second entry repeats it for the reason above. Each subsequent entry is the volatility forecast for the corresponding return, based on previous returns. The variance is emitted before incorporating the current return. The first element uses the initial seed rather than a forecast from earlier observations.
 
 ### `pgquant_ewma_lambda_mle(returns DOUBLE PRECISION[])`
 Estimates `lambda` from the data instead of guessing it.
 - **Arguments:** `returns`, at least three observations.
 - **Returns:** `DOUBLE PRECISION`, the `lambda` in `[0.01, 0.9999]` that maximises the Gaussian log-likelihood of the EWMA variance model.
-- **Method:** Brent's method on a bounded one-dimensional search.
+- **Method:** Brent's method on a bounded one-dimensional search. The initial variance is the first squared return, matching `pgquant_ewma_vol`. The likelihood scores each observation against its forecast variance before incorporating that observation, matching the timing of `pgquant_ewma_vol`. If the current variance is non-positive, the likelihood uses the existing floor of `1e-12`.
 - **Example:**
   ```sql
   WITH lam AS (
@@ -84,7 +86,11 @@ GARCH adds a second channel. EWMA says "variance is a weighted average of past s
 - `alpha` is the reaction to the last squared return. A large `alpha` means shocks hit volatility hard.
 - `beta` is persistence. `alpha + beta` close to one means volatility is slow to forget; the fit is constrained to keep `alpha + beta < 1`, so the variance is stationary.
 
-Both variants are fitted by maximum likelihood on zero-mean returns, so subtract a mean first if your series has a drift you care about. Estimation needs at least ten observations, and with only a few dozen the parameters will be unstable no matter what the fit reports.
+The normal and Student-t estimators both assume a **zero conditional mean**. Given past returns, the expected next return is zero. Both functions fit the model by maximum likelihood using the returns as supplied. Each squared return enters both the likelihood and the variance update.
+
+Welford's algorithm uses a running mean to compute the sample variance that starts the recursion. Neither estimator subtracts that mean from the returns before fitting. If you want to remove a constant drift, subtract it from each return before calling either function.
+
+Estimation needs at least ten observations. Parameter estimates can be unstable in small samples.
 
 ### `pgquant_garch11_normal(returns DOUBLE PRECISION[])`
 - **Arguments:** `returns`, at least ten observations.

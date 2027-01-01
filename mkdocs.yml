@@ -53,6 +53,7 @@ nav:
       - Factors: factors.md
       - Optimization: optimization.md
       - Derivatives: derivatives.md
+      - Fixed Income: fixed-income.md
 
 extra:
   # Set by the docs workflow from the latest v* git tag, so the banner always

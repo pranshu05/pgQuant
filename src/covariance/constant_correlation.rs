@@ -80,7 +80,7 @@ pub fn pgquant_shrinkage_cov_cc(
     >,
     pgrx::spi::Error,
 > {
-    let Some((symbols, x)) = fetch_and_align_returns(query, 3)? else {
+    let Some((symbols, x)) = fetch_and_align_returns(query, 3, "pgquant_shrinkage_cov_cc")? else {
         return Ok(TableIterator::new(std::iter::empty()));
     };
     let cov = shrink_cc(x).unwrap_or_else(|e| pgrx::error!("{}", e));
@@ -150,6 +150,55 @@ mod unit_tests {
 #[cfg(feature = "pg_test")]
 #[pg_schema]
 mod tests {
+
+    #[pg_test(error = "pgquant_shrinkage_cov_cc: Returns must contain only finite values")]
+    fn test_pgquant_shrinkage_cov_cc_rejects_negative_infinity() {
+        let query = "
+            SELECT s::text, DATE '2026-01-01' + i,
+                CASE WHEN s = 'A' AND i = 1
+                    THEN '-Infinity'::float8
+                    ELSE (i * factor)::float8
+                END
+            FROM (VALUES ('A', 1), ('B', 2), ('C', -1))
+                AS assets(s, factor)
+            CROSS JOIN generate_series(0, 2) AS dates(i)
+        ";
+        let _ = super::pgquant_shrinkage_cov_cc(query).unwrap();
+    }
+
+    #[pg_test(error = "pgquant_shrinkage_cov_cc: Returns must contain only finite values")]
+    fn test_pgquant_shrinkage_cov_cc_rejects_nan() {
+        let query = "
+            SELECT s::text, DATE '2026-01-01' + i,
+                CASE WHEN s = 'A' AND i = 1
+                    THEN 'NaN'::float8
+                    ELSE (i * factor)::float8
+                END
+            FROM (VALUES ('A', 1), ('B', 2), ('C', -1))
+                AS assets(s, factor)
+            CROSS JOIN generate_series(0, 2) AS dates(i)
+        ";
+
+        let _ = super::pgquant_shrinkage_cov_cc(query).unwrap();
+    }
+
+    #[pg_test(error = "pgquant_shrinkage_cov_cc: duplicate symbol/date pair for A on 2026-01-01")]
+    fn test_pgquant_shrinkage_cov_cc_rejects_duplicate_symbol_date() {
+        let query = "SELECT s::text, DATE '2026-01-01' + i, r::float8
+            FROM (VALUES
+                (1, 'A', 0, 0.01),
+                (2, 'B', 0, 0.02),
+                (3, 'A', 1, 0.03),
+                (4, 'B', 1, 0.04),
+                (5, 'A', 2, 0.02),
+                (6, 'B', 2, 0.01),
+                (7, 'A', 0, 0.05)
+            ) AS v(ord, s, i, r)
+            ORDER BY ord";
+
+        let _ = super::pgquant_shrinkage_cov_cc(query).unwrap();
+    }
+
     use super::*;
 
     #[pg_test(error = "Constant correlation requires positive finite variance for every symbol")]

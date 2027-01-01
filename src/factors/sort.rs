@@ -27,6 +27,12 @@ pub fn pgquant_portfolio_sort(
     }
 
     let data = crate::spi_helpers::fetch_timeseries(query)?;
+
+    if let Some((symbol, date)) = crate::spi_helpers::find_duplicate_symbol_date(
+        data.iter().map(|row| (row.0.as_str(), &row.1)),
+    ) {
+        pgrx::error!("duplicate symbol/date pair for {} on {}", symbol, date);
+    }
     if data.is_empty() {
         return Ok(TableIterator::new(vec![]));
     }
@@ -36,9 +42,7 @@ pub fn pgquant_portfolio_sort(
     let mut grouped_by_date: BTreeMap<pgrx::datum::Date, Vec<(String, f64)>> = BTreeMap::new();
     for (sym, date, val) in data {
         if !val.is_finite() {
-            pgrx::error!(
-                "pgquant_portfolio_sort: Characteristic values must contain only finite values."
-            );
+            pgrx::error!("Characteristic values must contain only finite values.");
         }
 
         grouped_by_date.entry(date).or_default().push((sym, val));
@@ -71,11 +75,39 @@ pub fn pgquant_portfolio_sort(
 #[cfg(feature = "pg_test")]
 #[pg_schema]
 mod tests {
+
+    #[pg_test(error = "duplicate symbol/date pair for A on 2026-01-01")]
+    fn test_pgq_portfolio_sort_rejects_duplicate_symbol_date() {
+        Spi::run(
+            "SELECT * FROM pgq_portfolio_sort($$
+                SELECT * FROM (VALUES
+                    ('A'::text, DATE '2026-01-01', 0.01::float8),
+                    ('A'::text, DATE '2026-01-01', 0.02::float8)
+                ) AS t(symbol, date, val)
+            $$, 2);",
+        )
+        .unwrap();
+    }
+
+    #[pg_test(error = "duplicate symbol/date pair for A on 2026-01-01")]
+    fn test_pgquant_portfolio_sort_rejects_duplicate_symbol_date() {
+        let query = "SELECT s::text, DATE '2026-01-01' + i, r::float8
+            FROM (VALUES
+                (1, 'A', 0, 0.01),
+                (2, 'B', 0, 0.02),
+                (3, 'C', 0, 0.03),
+                (4, 'A', 1, 0.04),
+                (5, 'A', 2, 0.02),
+                (6, 'A', 0, 0.05)
+            ) AS v(ord, s, i, r)
+            ORDER BY ord";
+
+        let _ = super::pgquant_portfolio_sort(query, 3).unwrap();
+    }
+
     use super::*;
 
-    #[pg_test(
-        error = "pgquant_portfolio_sort: Characteristic values must contain only finite values."
-    )]
+    #[pg_test(error = "Characteristic values must contain only finite values.")]
     fn test_portfolio_sort_nan() {
         Spi::run(
             "SELECT * FROM pgquant_portfolio_sort($$
@@ -91,9 +123,7 @@ mod tests {
         .unwrap();
     }
 
-    #[pg_test(
-        error = "pgquant_portfolio_sort: Characteristic values must contain only finite values."
-    )]
+    #[pg_test(error = "Characteristic values must contain only finite values.")]
     fn test_portfolio_sort_nan_reversed() {
         Spi::run(
             "SELECT * FROM pgquant_portfolio_sort($$
@@ -109,9 +139,7 @@ mod tests {
         .unwrap();
     }
 
-    #[pg_test(
-        error = "pgquant_portfolio_sort: Characteristic values must contain only finite values."
-    )]
+    #[pg_test(error = "Characteristic values must contain only finite values.")]
     fn test_portfolio_sort_positive_infinity() {
         Spi::run(
             "SELECT * FROM pgquant_portfolio_sort($$
@@ -127,9 +155,7 @@ mod tests {
         .unwrap();
     }
 
-    #[pg_test(
-        error = "pgquant_portfolio_sort: Characteristic values must contain only finite values."
-    )]
+    #[pg_test(error = "Characteristic values must contain only finite values.")]
     fn test_portfolio_sort_negative_infinity() {
         Spi::run(
             "SELECT * FROM pgquant_portfolio_sort($$
@@ -167,9 +193,7 @@ mod tests {
         }
     }
 
-    #[pg_test(
-        error = "pgquant_portfolio_sort: Characteristic values must contain only finite values."
-    )]
+    #[pg_test(error = "Characteristic values must contain only finite values.")]
     fn test_portfolio_sort_alias_nan() {
         Spi::run(
             "SELECT * FROM pgq_portfolio_sort($$
@@ -179,9 +203,7 @@ mod tests {
         .unwrap();
     }
 
-    #[pg_test(
-        error = "pgquant_portfolio_sort: Characteristic values must contain only finite values."
-    )]
+    #[pg_test(error = "Characteristic values must contain only finite values.")]
     fn test_portfolio_sort_numeric_nan() {
         Spi::run(
             "SELECT * FROM pgquant_portfolio_sort($$
@@ -191,9 +213,7 @@ mod tests {
         .unwrap();
     }
 
-    #[pg_test(
-        error = "pgquant_portfolio_sort: Characteristic values must contain only finite values."
-    )]
+    #[pg_test(error = "Characteristic values must contain only finite values.")]
     fn test_portfolio_sort_numeric_positive_infinity() {
         Spi::run(
             "SELECT * FROM pgquant_portfolio_sort($$
@@ -203,9 +223,7 @@ mod tests {
         .unwrap();
     }
 
-    #[pg_test(
-        error = "pgquant_portfolio_sort: Characteristic values must contain only finite values."
-    )]
+    #[pg_test(error = "Characteristic values must contain only finite values.")]
     fn test_portfolio_sort_numeric_negative_infinity() {
         Spi::run(
             "SELECT * FROM pgquant_portfolio_sort($$
