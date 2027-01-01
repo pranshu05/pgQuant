@@ -156,6 +156,91 @@ pub fn compute_es_historical(returns: Vec<f64>, confidence: f64) -> Result<f64, 
     compute_var_es_historical(returns, confidence).map(|(_, es)| es)
 }
 
+/// Computes age-weighted historical VaR and ES.
+/// Returns must be ordered from oldest to newest.
+/// The weighted tail includes the entire boundary observation.
+pub fn compute_var_es_age_weighted(
+    returns: &[f64],
+    confidence: f64,
+    decay: f64,
+) -> Result<(f64, f64), &'static str> {
+    if !(confidence > 0.0 && confidence < 1.0) {
+        return Err("Confidence must be strictly between 0.0 and 1.0 (e.g., 0.95)");
+    }
+
+    if returns.is_empty() {
+        return Err("Returns array cannot be empty");
+    }
+
+    if returns.iter().any(|r| !r.is_finite()) {
+        return Err("Returns array cannot contain NaN or infinite values");
+    }
+
+    if !(decay > 0.0 && decay <= 1.0) {
+        return Err("Decay must be strictly positive and at most 1.0");
+    }
+
+    if decay == 1.0 {
+        return compute_var_es_historical(returns.to_vec(), confidence);
+    }
+
+    // Generate relative weights from newest to oldest.
+    // Normalizing their sum is equivalent to the BRW formula.
+    let mut weight = 1.0;
+    let mut observations = Vec::with_capacity(returns.len());
+    let mut total_weight = 0.0;
+
+    for &value in returns.iter().rev() {
+        if weight > 0.0 {
+            observations.push((value, weight));
+            total_weight += weight;
+        }
+        weight *= decay;
+    }
+
+    observations.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let target = (1.0 - confidence) * total_weight;
+    let mut cumulative = 0.0;
+    let mut mean = 0.0;
+    let mut threshold = observations[0].0;
+
+    for (value, weight) in observations {
+        let next = cumulative + weight;
+
+        if cumulative == 0.0 {
+            mean = value;
+        } else {
+            mean = mean * (cumulative / next) + value * (weight / next);
+        }
+
+        cumulative = next;
+        threshold = value;
+
+        if cumulative >= target {
+            break;
+        }
+    }
+
+    let var = -threshold;
+    let es = (-mean).max(var);
+
+    Ok((var, es))
+}
+
+/// Computes age-weighted historical loss VaR and ES.
+#[pg_extern]
+pub fn pgquant_var_es_age_weighted(
+    returns: Vec<f64>,
+    confidence: f64,
+    decay: default!(f64, 0.99),
+) -> TableIterator<'static, (name!(var, f64), name!(es, f64))> {
+    let result = compute_var_es_age_weighted(&returns, confidence, decay)
+        .unwrap_or_else(|e| pgrx::error!("{}", e));
+
+    TableIterator::once(result)
+}
+
 /// Computes deterministic filtered historical VaR and ES using EWMA.
 ///
 /// Returns are standardized using one-step-ahead volatility forecasts
@@ -391,6 +476,114 @@ pub fn pgquant_es_t(mean: f64, stddev: f64, dof: f64, confidence: f64) -> f64 {
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    #[test]
+    fn test_age_weighted_hand_computed() {
+        let returns = [-0.04, -0.01, -0.02];
+        let (var, es) = compute_var_es_age_weighted(&returns, 0.5, 0.5).unwrap();
+
+        assert!((var - 0.02).abs() < 1e-12);
+        assert!((es - 0.024).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_age_weighted_equal_weight_exact() {
+        let returns = vec![-0.05, 0.02, -0.01, 0.03, -0.02];
+
+        for confidence in [0.5, 0.75, 0.90, 0.95, 0.99] {
+            assert_eq!(
+                compute_var_es_age_weighted(&returns, confidence, 1.0),
+                compute_var_es_historical(returns.clone(), confidence)
+            );
+        }
+    }
+
+    #[test]
+    fn test_age_weighted_old_crash() {
+        let mut returns = vec![-0.01; 100];
+        returns[0] = -0.50;
+
+        let historical = compute_var_es_historical(returns.clone(), 0.99).unwrap();
+
+        let weighted = compute_var_es_age_weighted(&returns, 0.99, 0.99).unwrap();
+
+        assert!(weighted.0 < historical.0);
+        assert!(weighted.1 < historical.1);
+    }
+
+    #[test]
+    fn test_age_weighted_recent_crash() {
+        let mut returns = vec![-0.01; 100];
+        returns[99] = -0.50;
+
+        let historical = compute_var_es_historical(returns.clone(), 0.95).unwrap();
+
+        let weighted = compute_var_es_age_weighted(&returns, 0.95, 0.01).unwrap();
+
+        assert!(weighted.0 > historical.0);
+        assert!(weighted.1 > historical.1);
+    }
+
+    #[test]
+    fn test_age_weighted_monotonicity() {
+        let returns = [-0.08, 0.01, -0.04, 0.02, -0.03, -0.01];
+
+        for decay in [0.01, 0.5, 0.99, 1.0] {
+            let mut previous_var = f64::NEG_INFINITY;
+            let mut previous_es = f64::NEG_INFINITY;
+
+            for confidence in [0.1, 0.5, 0.75, 0.90, 0.95, 0.99] {
+                let (var, es) = compute_var_es_age_weighted(&returns, confidence, decay).unwrap();
+
+                assert!(var >= previous_var - 1e-12);
+                assert!(es >= previous_es - 1e-12);
+                assert!(es >= var - 1e-12);
+
+                previous_var = var;
+                previous_es = es;
+            }
+        }
+    }
+
+    #[test]
+    fn test_age_weighted_invalid_inputs() {
+        let returns = [-0.01, 0.02];
+
+        for decay in [-0.1, 0.0, 1.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(compute_var_es_age_weighted(&returns, 0.95, decay).is_err());
+        }
+
+        for confidence in [
+            -0.1,
+            0.0,
+            1.0,
+            1.1,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            assert!(compute_var_es_age_weighted(&returns, confidence, 0.99).is_err());
+        }
+
+        assert!(compute_var_es_age_weighted(&[], 0.95, 0.99).is_err());
+
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(compute_var_es_age_weighted(&[0.01, value], 0.95, 0.99).is_err());
+        }
+    }
+
+    #[test]
+    fn test_age_weighted_single_and_constant_returns() {
+        assert_eq!(
+            compute_var_es_age_weighted(&[-0.02], 0.95, 0.99).unwrap(),
+            (0.02, 0.02)
+        );
+
+        let (var, es) = compute_var_es_age_weighted(&[-0.02; 100], 0.95, 0.99).unwrap();
+
+        assert!((var - 0.02).abs() < 1e-12);
+        assert!((es - 0.02).abs() < 1e-12);
+    }
 
     #[test]
     fn test_fhs_hand_computed_example() {
@@ -854,6 +1047,55 @@ mod unit_tests {
 #[pg_schema]
 mod tests {
     use super::*;
+
+    #[pg_test]
+    fn test_pg_age_weighted_values() {
+        let matches = Spi::get_one::<bool>(
+            "SELECT abs(var - 0.02) < 1e-12
+                 AND abs(es - 0.024) < 1e-12
+             FROM pgquant_var_es_age_weighted(
+                 ARRAY[-0.04,-0.01,-0.02]::float8[],
+                 0.5, 0.5
+             )",
+        )
+        .unwrap();
+
+        assert_eq!(matches, Some(true));
+    }
+
+    #[pg_test]
+    fn test_pg_age_weighted_alias_and_default() {
+        let matches = Spi::get_one::<bool>(
+            "SELECT a.var = b.var AND a.es = b.es
+             FROM pgquant_var_es_age_weighted(
+                 ARRAY[-0.04,-0.01,-0.02]::float8[], 0.95
+             ) a
+             CROSS JOIN pgq_var_es_age_weighted(
+                 ARRAY[-0.04,-0.01,-0.02]::float8[], 0.95, 0.99
+             ) b",
+        )
+        .unwrap();
+
+        assert_eq!(matches, Some(true));
+    }
+
+    #[pg_test]
+    fn test_pg_age_weighted_equal_weight() {
+        let matches = Spi::get_one::<bool>(
+            "SELECT var = pgquant_var_historical(
+                 ARRAY[-0.04,-0.01,-0.02]::float8[], 0.5
+             )
+             AND es = pgquant_es_historical(
+                 ARRAY[-0.04,-0.01,-0.02]::float8[], 0.5
+             )
+             FROM pgquant_var_es_age_weighted(
+                 ARRAY[-0.04,-0.01,-0.02]::float8[], 0.5, 1.0
+             )",
+        )
+        .unwrap();
+
+        assert_eq!(matches, Some(true));
+    }
 
     #[pg_test]
     fn test_pg_fhs_values() {

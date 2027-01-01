@@ -60,6 +60,32 @@ The historical method uses a **nearest-rank** quantile: with `alpha = 1 - confid
   SELECT pgquant_es_historical(ARRAY[0.01, -0.02, 0.03, -0.05, 0.0]::double precision[], 0.95);
   ```
 
+### Age-weighted historical VaR and ES
+
+`pgquant_var_es_age_weighted(returns DOUBLE PRECISION[], confidence DOUBLE PRECISION, decay DOUBLE PRECISION DEFAULT 0.99)`
+
+Returns a single row containing `var` and `es` in loss units.
+
+- Returns must be ordered from oldest to newest.
+- An observation of age `i` receives normalized weight
+  `(1-decay)*decay^i/(1-decay^n)`.
+- Decay must be greater than zero and at most one.
+- Decay equal to one reproduces historical VaR and ES exactly.
+- Confidence must be strictly between zero and one.
+- Returns must be nonempty and finite.
+- The entire boundary observation is included in the weighted ES.
+
+Example:
+
+    SELECT *
+    FROM pgquant_var_es_age_weighted(
+        ARRAY[0.01, -0.02, 0.03, -0.05, 0.02]::float8[],
+        0.95,
+        0.99
+    );
+
+Alias: `pgq_var_es_age_weighted`.
+
 ### Filtered historical simulation (FHS)
 
 FHS adjusts historical returns for changing volatility using EWMA.
