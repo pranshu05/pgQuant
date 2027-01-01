@@ -27,6 +27,18 @@ fn chi_squared_p_value(lr: f64, degrees_of_freedom: f64) -> f64 {
     }
 }
 
+/// Contribution of `count` observations to a log-likelihood.
+///
+/// A zero count contributes zero even when the probability is zero, avoiding
+/// `0 * ln(0)` and the resulting NaN.
+fn count_log_probability(count: usize, probability: f64) -> f64 {
+    if count == 0 {
+        0.0
+    } else {
+        count as f64 * probability.ln()
+    }
+}
+
 /// Standalone mathematical computation for VaR coverage backtesting.
 ///
 /// `returns[i]` and `var_forecast[i]` describe the same period, and
@@ -109,25 +121,16 @@ pub fn compute_var_backtest(
     } else {
         let pi01 = n01 as f64 / (n00 + n01) as f64;
         let pi11 = n11 as f64 / (n10 + n11) as f64;
-        let pi = x_f / n_f;
+        // Under independence the pooled probability applies to the n - 1
+        // transitions. The first observation is never a transition target.
+        let pi = (n01 + n11) as f64 / (n - 1) as f64;
 
-        let ll_null = (n00 + n10) as f64 * (1.0 - pi).ln() + (n01 + n11) as f64 * pi.ln();
-
-        // A zero count contributes zero even when its probability is zero, so
-        // skip the `0 * ln(0)` terms instead of producing NaN.
-        let mut ll_alt = 0.0;
-        if n00 > 0 {
-            ll_alt += n00 as f64 * (1.0 - pi01).ln();
-        }
-        if n01 > 0 {
-            ll_alt += n01 as f64 * pi01.ln();
-        }
-        if n10 > 0 {
-            ll_alt += n10 as f64 * (1.0 - pi11).ln();
-        }
-        if n11 > 0 {
-            ll_alt += n11 as f64 * pi11.ln();
-        }
+        let ll_null =
+            count_log_probability(n00 + n10, 1.0 - pi) + count_log_probability(n01 + n11, pi);
+        let ll_alt = count_log_probability(n00, 1.0 - pi01)
+            + count_log_probability(n01, pi01)
+            + count_log_probability(n10, 1.0 - pi11)
+            + count_log_probability(n11, pi11);
 
         Some(-2.0 * (ll_null - ll_alt))
     };
@@ -241,18 +244,55 @@ mod unit_tests {
         assert!((result.p_uc.unwrap() - 0.4529124499351953).abs() < 1e-12);
 
         // Transitions: n00 = 234, n01 = 5, n10 = 5, n11 = 5, so
-        // pi01 = 5/239, pi11 = 5/10 = 0.5 and pi = 10/250 = 0.04:
-        // LR_ind = -2[239ln(0.96) + 10ln(0.04)
+        // pi01 = 5/239, pi11 = 5/10 = 0.5 and pi = 10/249:
+        // LR_ind = -2[239ln(1 - 10/249) + 10ln(10/249)
         //             - 234ln(1 - 5/239) - 5ln(5/239) - 5ln(0.5) - 5ln(0.5)]
         let lr_ind = result.lr_ind.unwrap();
-        assert!((lr_ind - 21.46256955533024).abs() < 1e-12);
-        assert!((result.p_ind.unwrap() - 3.6080311641960754e-6).abs() < 1e-12);
+        assert!((lr_ind - 21.46240243356567).abs() < 1e-12);
+        assert!((result.p_ind.unwrap() - 3.6083456372574054e-6).abs() < 1e-12);
 
         // LR_cc = LR_uc + LR_ind with 2 df, so p_cc = exp(-LR_cc / 2).
         let lr_cc = result.lr_cc.unwrap();
         assert!((lr_cc - (lr_uc + lr_ind)).abs() < 1e-12);
-        assert!((lr_cc - 22.02592246534784).abs() < 1e-12);
-        assert!((result.p_cc.unwrap() - 1.6486623007808636e-5).abs() < 1e-12);
+        assert!((lr_cc - 22.02575534358327).abs() < 1e-12);
+        assert!((result.p_cc.unwrap() - 1.6488000702132937e-5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_var_backtest_independence_uses_transition_exception_rate() {
+        // Exceptions at 1-based positions 1, 11, 12 and 13.
+        // The first observation is not a transition target, so
+        // pi = (n01 + n11) / (n - 1) = 3 / 19 rather than x / n = 4 / 20.
+        let mut returns = vec![0.0; 20];
+        for position in [1usize, 11, 12, 13] {
+            returns[position - 1] = -0.03;
+        }
+        let result = compute_var_backtest(&returns, &[0.02; 20], 0.95).unwrap();
+
+        assert!((result.lr_ind.unwrap() - 3.68109011632446).abs() < 1e-12);
+        assert!((result.p_ind.unwrap() - 0.0550328580657308).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_var_backtest_independence_single_first_period_exception() {
+        // With only the first observation breaching, there are no exception
+        // transitions, so there is no evidence of clustering.
+        let result = compute_var_backtest(&[-0.05, 0.01, 0.01, 0.01], &[0.02; 4], 0.95).unwrap();
+
+        assert_eq!(result.n_exceptions, 1);
+        assert!(result.lr_ind.unwrap().abs() < 1e-12);
+        assert!((result.p_ind.unwrap() - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_var_backtest_independence_handles_pi_one() {
+        // Every period after the first breaches, so the pooled transition
+        // probability is 1. Both models fit the transitions equally well.
+        let result = compute_var_backtest(&[0.01, -0.05, -0.05, -0.05], &[0.02; 4], 0.95).unwrap();
+
+        assert_eq!(result.n_exceptions, 3);
+        assert!(result.lr_ind.unwrap().abs() < 1e-12);
+        assert!((result.p_ind.unwrap() - 1.0).abs() < 1e-12);
     }
 
     #[test]
@@ -412,10 +452,38 @@ mod tests {
         assert!((row.3 - 0.05).abs() < 1e-12);
         assert!((row.4 - 0.5633529100175991).abs() < 1e-12);
         assert!((row.5 - 0.4529124499351953).abs() < 1e-12);
-        assert!((row.6 - 21.46256955533024).abs() < 1e-12);
-        assert!((row.7 - 3.6080311641960754e-6).abs() < 1e-12);
-        assert!((row.8 - 22.02592246534784).abs() < 1e-12);
-        assert!((row.9 - 1.6486623007808636e-5).abs() < 1e-12);
+        assert!((row.6 - 21.46240243356567).abs() < 1e-12);
+        assert!((row.7 - 3.6083456372574054e-6).abs() < 1e-12);
+        assert!((row.8 - 22.02575534358327).abs() < 1e-12);
+        assert!((row.9 - 1.6488000702132937e-5).abs() < 1e-12);
+    }
+
+    #[pg_test]
+    fn test_pg_quant_var_backtest_single_first_period_exception() {
+        let results = Spi::connect(|client| {
+            let table = client.select(
+                "SELECT b.lr_ind, b.p_ind
+                 FROM pgquant_var_backtest(
+                     ARRAY[-0.05, 0.01, 0.01, 0.01]::DOUBLE PRECISION[],
+                     ARRAY[0.02, 0.02, 0.02, 0.02]::DOUBLE PRECISION[],
+                     0.95) b",
+                None,
+                &[],
+            )?;
+
+            let mut rows = Vec::new();
+            for row in table {
+                let lr_ind: f64 = row.get(1)?.unwrap();
+                let p_ind: f64 = row.get(2)?.unwrap();
+                rows.push((lr_ind, p_ind));
+            }
+            Ok::<_, pgrx::spi::Error>(rows)
+        })
+        .unwrap();
+
+        assert_eq!(results.len(), 1);
+        assert!(results[0].0.abs() < 1e-12);
+        assert!((results[0].1 - 1.0).abs() < 1e-12);
     }
 
     #[pg_test]
