@@ -197,7 +197,7 @@ fn compensated_moneyness(s: f64, k: f64, r: f64, q: f64, t: f64) -> f64 {
 
 // Pricing requires an accurate CDF because the difference between
 // nearby probabilities can amplify approximation error.
-fn price_cdf(x: f64) -> f64 {
+pub(super) fn price_cdf(x: f64) -> f64 {
     0.5 * libm::erfc(-x * std::f64::consts::FRAC_1_SQRT_2)
 }
 
@@ -230,10 +230,16 @@ fn scale_pow2(x: f64, exponent: i32) -> f64 {
 }
 
 fn scaled_product(values: &[f64]) -> f64 {
+    scaled_product_ratio(values, &[])
+}
+
+// Numerators must be finite and nonnegative;
+// denominators must be finite and strictly positive.
+pub(super) fn scaled_product_ratio(numerators: &[f64], denominators: &[f64]) -> f64 {
     let mut mantissa = 1.0;
     let mut exponent = 0;
 
-    for &value in values {
+    for &value in numerators {
         if value == 0.0 {
             return 0.0;
         }
@@ -241,6 +247,12 @@ fn scaled_product(values: &[f64]) -> f64 {
         let (m, e) = split_positive(value);
         mantissa *= m;
         exponent += e;
+    }
+
+    for &value in denominators {
+        let (m, e) = split_positive(value);
+        mantissa /= m;
+        exponent -= e;
     }
 
     scale_pow2(mantissa, exponent)
@@ -274,7 +286,13 @@ fn discounted_price(price: f64, rate: f64, time: f64) -> f64 {
     scale_pow2(mantissa * residual.exp(), e + n)
 }
 
-fn forward_moneyness(spot: f64, strike: f64, rate: f64, dividend: f64, time: f64) -> f64 {
+pub(super) fn forward_moneyness(
+    spot: f64,
+    strike: f64,
+    rate: f64,
+    dividend: f64,
+    time: f64,
+) -> f64 {
     let ratio = spot / strike;
 
     let log = if (0.5..=2.0).contains(&ratio) {
