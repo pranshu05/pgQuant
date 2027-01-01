@@ -739,3 +739,37 @@ The regression has a constant and no trend:
 - `lags` must not be negative, and there must be more observations than coefficients. Very long series allow fewer lags, to limit memory: 49 for 100,000 values. The error names the largest `lags` allowed.
 - NaN and infinite values are rejected.
 - A constant series, or one that the regression fits exactly such as a straight line, raises an error, because the t-statistic is undefined.
+
+## Return series diagnostics
+
+### `pgquant_ljung_box(returns DOUBLE PRECISION[], lags INTEGER DEFAULT 10, squared BOOLEAN DEFAULT false)`
+
+Tests the joint null hypothesis of zero autocorrelation at lags 1 through
+`lags`. Supply returns in chronological order at a regular sampling interval.
+The function returns one row with `statistic`, `p_value`, `lags`, and `n`.
+
+For each lag $k$, the sample autocorrelation $r_k$ is the sum of lagged
+cross-products of centered observations divided by the full sum of squared
+deviations. The statistic is $Q = n(n+2)\sum_{k=1}^{h} r_k^2/(n-k)$, where
+$h$ is `lags`. The p-value is the approximate upper-tail probability from a
+chi-squared distribution with $h$ degrees of freedom. Use modest lag counts
+relative to the sample size for meaningful inference.
+
+```sql
+-- Test serial correlation in the returns themselves.
+SELECT * FROM pgquant_ljung_box(
+    ARRAY[0.01, 0.03, 0.02, 0.05, 0.04, 0.07, 0.06, 0.08, 0.10, 0.09]::float8[], 2
+);
+
+-- Test serial correlation in the squared returns as a volatility diagnostic.
+SELECT * FROM pgquant_ljung_box(
+    ARRAY[0.01, -0.02, 0.03, -0.01, 0.02, -0.08, 0.09, -0.07, 0.01, -0.02]::float8[],
+    2, true
+);
+```
+
+A small p-value for squared returns can indicate volatility clustering.
+A large p-value means the test did not find sufficient evidence of autocorrelation
+at the selected lags. The function requires at least three finite returns,
+`1 <= lags < n`, and nonzero variance in the series being tested. For example,
+alternating returns of equal magnitude become constant when squared.
