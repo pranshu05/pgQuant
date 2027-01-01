@@ -317,6 +317,16 @@ pub fn pgq_es_historical(returns: Vec<f64>, confidence: f64) -> f64 {
     crate::risk::var_es::pgquant_es_historical(returns, confidence)
 }
 
+/// `pgq_` alias for [`crate::risk::var_es::pgquant_var_es_age_weighted`].
+#[pg_extern]
+pub fn pgq_var_es_age_weighted(
+    returns: Vec<f64>,
+    confidence: f64,
+    decay: default!(f64, 0.99),
+) -> TableIterator<'static, (name!(var, f64), name!(es, f64))> {
+    crate::risk::var_es::pgquant_var_es_age_weighted(returns, confidence, decay)
+}
+
 /// `pgq_` alias for [`crate::risk::var_es::pgquant_var_fhs`].
 #[pg_extern]
 pub fn pgq_var_fhs(
