@@ -117,7 +117,8 @@ pub fn compute_implied_volatility(
     }
 
     // Search total volatility for short maturities to avoid an
-    // excessively large annualized-volatility bracket.
+    // excessively large annualized-volatility bracket. Keep the
+    // original parameterization for T >= 1 to preserve bit-identical results.
     let volatility_scale = time.sqrt().min(1.0);
     let mut scaled_hi = 0.5_f64;
     let mut hi_price = compute_bs_price(
@@ -293,6 +294,16 @@ mod unit_tests {
                 .unwrap();
 
             assert!((iv - 0.2).abs() < 1e-8, "iv={iv:e}");
+        }
+    }
+
+    #[test]
+    fn test_implied_volatility_scaling_boundary() {
+        for time in [0.99, 1.01] {
+            for sigma in [0.2, 0.8] {
+                round_trip(100.0, 105.0, time, 0.03, sigma, true, 0.02);
+                round_trip(105.0, 100.0, time, 0.03, sigma, false, 0.02);
+            }
         }
     }
 

@@ -84,7 +84,9 @@ The solver is Brent's method, which brackets the root instead of using the deriv
 For maturities below one year, the solver brackets in total volatility
 (`sigma * sqrt(time)`) and converts the result back to annualized volatility.
 This avoids rejecting valid prices solely because the annualized volatility
-is too large for the original search bracket.
+is too large for the original search bracket. For maturities below one year,
+the mathematical solution is unchanged, but the last floating-point digits
+may differ from the previous implementation.
 
 ### `pgquant_implied_volatility(option_price DOUBLE PRECISION, spot DOUBLE PRECISION, strike DOUBLE PRECISION, time DOUBLE PRECISION, rate DOUBLE PRECISION, option_type TEXT, dividend_yield DOUBLE PRECISION DEFAULT 0.0, tolerance DOUBLE PRECISION DEFAULT 1e-8)`
 - **Arguments:** the observed `option_price`, then the contract and market inputs as above, and `tolerance`, the target absolute accuracy in annualized volatility, subject to floating-point resolution.
