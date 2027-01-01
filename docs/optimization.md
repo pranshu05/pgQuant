@@ -66,7 +66,14 @@ Mean-variance is only as good as its expected returns, and raw forecasts produce
 
 The market equilibrium is `Pi = risk_aversion * Sigma * market_weights`: the returns that would make the market portfolio optimal. Views are rows of a `K x N` picking matrix `P` with expected values `Q`, and each view carries an uncertainty in `Omega`. The posterior blends the two:
 
-`E[R] = [(tau*Sigma)^-1 + P^T Omega^-1 P]^-1 * [(tau*Sigma)^-1 Pi + P^T Omega^-1 Q]`
+Let `A = tau * Sigma` and `S = P * A * P^T + Omega`.
+
+- Posterior mean: `E[R] = Pi + A * P^T * S^-1 * (Q - P * Pi)`
+- Posterior predictive covariance: `Sigma_p = Sigma + A - A * P^T * S^-1 * P * A`
+
+The covariance form supports singular prior covariance matrices when the innovation covariance `S` is positive definite. The implementation solves a linear system rather than explicitly forming an inverse.
+
+For no views, the result is `Pi` and `Sigma + A`. A singular or non-positive-definite innovation covariance is rejected.
 
 `tau` scales how much the prior is trusted relative to the views; `0.05` is the conventional starting point.
 
@@ -173,6 +180,11 @@ FROM pgquant_mdp_optimize(
 ORDER BY asset_index;
 ```
 
+The expected weights are approximately `0.31428571`, `0.17142857`
+and `0.51428571`. Their diversification ratio is `1.5051993223`,
+against `1.4383899045` at equal weights and `1.5` at
+inverse-volatility weights.
+
 ### Mathematical formulation
 
 Let `Sigma` denote the covariance matrix and
@@ -215,20 +227,29 @@ The expected weights are approximately
 
 ### Numerical method and accuracy
 
-The implementation combines quadratic programming,
-active-set refinement and projected-gradient recovery.
+The implementation combines active-set refinement,
+interior-point quadratic programming using Clarabel,
+and projected-gradient recovery.
 
-Candidate solutions are independently checked rather
-than accepted solely on solver termination status.
+Clarabel contributes a candidate only when its termination
+status is `Solved`. Other termination statuses are retained
+for convergence diagnostics. Independent uniform and
+projected-gradient recovery candidates may still succeed.
 
-The numerical acceptance criteria include a projected-step
-weight-change tolerance of `1e-10` and a relative objective
-optimality tolerance of `1e-8`.
+All returned solutions must satisfy the independent
+numerical certificate. The certificate bounds the relative
+objective optimality gap by `1e-8`, which also bounds the
+relative loss in diversification ratio by `1e-8`.
 
-Projected-gradient recovery checks successive portfolio
-weight changes and uses a bounded iteration count.
+For the normalized objective `q`, the diversification ratio
+is `1 / sqrt(q)`. The relative diversification-ratio loss
+is therefore bounded by `1 - 1 / sqrt(1 + 1e-8)`.
 
-Unverified solutions raise an error.
+Projected-gradient recovery uses a weight-change tolerance
+of `1e-10` and a bounded iteration count.
+
+Unverified solutions raise an error that distinguishes
+solver termination failure from unsuccessful recovery.
 
 ### Input validation and limitations
 
@@ -294,7 +315,7 @@ Both mean-variance functions reject an empty `returns` array, a covariance array
 
 `pgquant_black_litterman` expects `P` to be `K * N`, `Q` to be `K` and `Omega` to be `K * K`, all consistent with the number of views.
 
-`pgquant_mv_optimize_unconstrained`, `pgquant_mv_optimize_constrained`, `pgquant_risk_parity_optimize`, `pgquant_hrp_optimize`, `pgquant_portfolio_var_es` and `pgquant_risk_decomposition` reject an asymmetric covariance matrix with `Covariance matrix must be symmetric.`, and `pgquant_black_litterman` applies the same test to its covariance and to `Omega`, reporting `Omega matrix must be symmetric.`. The test is relative: each pair of mirrored entries may differ by at most `1e-8` times the geometric mean of the two corresponding variances, so rounding is tolerated and a matrix assembled from one triangle of a correlation table, or from a source that rounds each cell independently, is refused.
+`pgquant_mv_optimize_unconstrained`, `pgquant_mv_optimize_constrained`, `pgquant_risk_parity_optimize`, `pgquant_hrp_optimize`, `pgquant_mdp_optimize`, `pgquant_risk_budget_optimize`, `pgquant_portfolio_var_es` and `pgquant_risk_decomposition` reject an asymmetric covariance matrix with `Covariance matrix must be symmetric.`, and `pgquant_black_litterman` applies the same test to its covariance and to `Omega`, reporting `Omega matrix must be symmetric.`. The test is relative: each pair of mirrored entries may differ by at most `1e-8` times the geometric mean of the two corresponding variances, so rounding is tolerated and a matrix assembled from one triangle of a correlation table, or from a source that rounds each cell independently, is refused.
 
 ## Generalized risk budgeting
 

@@ -1,7 +1,11 @@
 use clarabel::algebra::*;
 use clarabel::solver::*;
 
-fn solve(c: &[f64], n: usize) -> (String, Vec<f64>) {
+fn solve_with(
+    settings: DefaultSettings<f64>,
+    c: &[f64],
+    n: usize,
+) -> Result<Vec<f64>, SolverStatus> {
     let mut p_col = vec![0];
     let mut p_row = Vec::new();
     let mut p_val = Vec::new();
@@ -36,21 +40,19 @@ fn solve(c: &[f64], n: usize) -> (String, Vec<f64>) {
 
     let cones = vec![ZeroConeT(1), NonnegativeConeT(n)];
 
-    let settings = DefaultSettings {
-        verbose: false,
-        ..Default::default()
-    };
-
     let mut solver = DefaultSolver::new(&p, &vec![0.0; n], &a, &b, &cones, settings);
 
     check_interrupt();
     solver.solve();
     check_interrupt();
 
-    (
-        format!("{:?}", solver.solution.status),
-        solver.solution.x.clone(),
-    )
+    let status = solver.solution.status;
+
+    if status == SolverStatus::Solved {
+        Ok(solver.solution.x.clone())
+    } else {
+        Err(status)
+    }
 }
 
 fn polish_original(c: &[f64], candidate: &[f64]) -> Option<Vec<f64>> {
@@ -294,7 +296,17 @@ fn exact_zero_sum(values: &[f64]) -> bool {
 
     expansion.is_empty()
 }
-fn hybrid_base(c: &[f64], n: usize) -> Option<(&'static str, Vec<f64>)> {
+struct HybridOutcome {
+    candidate: Option<(&'static str, Vec<f64>)>,
+    solver_failure: Option<SolverStatus>,
+}
+
+fn hybrid_base(c: &[f64], n: usize, settings: DefaultSettings<f64>) -> HybridOutcome {
+    let found = |method: &'static str, weights| HybridOutcome {
+        candidate: Some((method, weights)),
+        solver_failure: None,
+    };
+
     // Exact antipodal pair in a known PSD correlation matrix.
     for i in 0..n {
         for j in i + 1..n {
@@ -303,14 +315,14 @@ fn hybrid_base(c: &[f64], n: usize) -> Option<(&'static str, Vec<f64>)> {
                 y[i] = 0.5;
                 y[j] = 0.5;
 
-                return Some(("zero_witness", y));
+                return found("zero_witness", y);
             }
         }
     }
 
     // Candidate zero-risk witness; checked independently later.
     if (0..n).all(|i| exact_zero_sum(&c[i * n..(i + 1) * n])) {
-        return Some(("zero_candidate", vec![1.0 / n as f64; n]));
+        return found("zero_candidate", vec![1.0 / n as f64; n]);
     }
 
     let mut representatives: Vec<usize> = Vec::new();
@@ -344,26 +356,35 @@ fn hybrid_base(c: &[f64], n: usize) -> Option<(&'static str, Vec<f64>)> {
 
         if let Some(full) = normalize(full) {
             if certificate(c, &full) {
-                return Some(("refinement", full));
+                return found("refinement", full);
             }
         }
     }
 
-    let (_, candidate) = solve(c, n);
-
-    if let Some(y) = normalize(candidate) {
-        if certificate(c, &y) {
-            return Some(("certified_fallback", y));
+    let solver_failure = match solve_with(settings, c, n) {
+        Ok(candidate) => {
+            if let Some(y) = normalize(candidate) {
+                if certificate(c, &y) {
+                    return found("certified_fallback", y);
+                }
+            }
+            None
         }
-    }
+        Err(status) => Some(status),
+    };
 
     let uniform = vec![1.0 / n as f64; n];
 
-    if certificate(c, &uniform) {
-        return Some(("certified_uniform", uniform));
-    }
+    let candidate = if certificate(c, &uniform) {
+        Some(("certified_uniform", uniform))
+    } else {
+        None
+    };
 
-    None
+    HybridOutcome {
+        candidate,
+        solver_failure,
+    }
 }
 
 fn strong_certificate(c: &[f64], y: &[f64]) -> bool {
@@ -742,6 +763,7 @@ fn recover_projected(
     volatility: &[f64],
     lipschitz: f64,
     initial: Vec<f64>,
+    max_iterations: usize,
 ) -> Option<Vec<f64>> {
     let n = volatility.len();
 
@@ -749,7 +771,7 @@ fn recover_projected(
     let mut z = y.clone();
     let mut t = 1.0_f64;
 
-    for iteration in 0..MAX_ITERATIONS {
+    for iteration in 0..max_iterations {
         if iteration % 32 == 0 {
             check_interrupt();
         }
@@ -784,6 +806,21 @@ fn recover_projected(
 
 /// Computes long-only maximum diversification portfolio weights.
 pub fn compute_mdp(cov_matrix: &[f64]) -> Result<Vec<f64>, String> {
+    compute_mdp_with_settings(
+        cov_matrix,
+        DefaultSettings {
+            verbose: false,
+            ..Default::default()
+        },
+        MAX_ITERATIONS,
+    )
+}
+
+fn compute_mdp_with_settings(
+    cov_matrix: &[f64],
+    settings: DefaultSettings<f64>,
+    recovery_iterations: usize,
+) -> Result<Vec<f64>, String> {
     let (correlation, volatility) = prepare_correlation(cov_matrix)?;
     let n = volatility.len();
 
@@ -805,7 +842,12 @@ pub fn compute_mdp(cov_matrix: &[f64]) -> Result<Vec<f64>, String> {
 
     let mut initial = vec![1.0 / n as f64; n];
 
-    if let Some((method, candidate)) = hybrid_base(&correlation, n) {
+    let HybridOutcome {
+        candidate,
+        solver_failure,
+    } = hybrid_base(&correlation, n, settings);
+
+    if let Some((method, candidate)) = candidate {
         if method == "zero_witness" || method == "zero_candidate" {
             return Err(
                 "Normalized covariance admits a zero-risk portfolio; diversification ratio is unbounded at working precision."
@@ -820,8 +862,19 @@ pub fn compute_mdp(cov_matrix: &[f64]) -> Result<Vec<f64>, String> {
         initial = candidate;
     }
 
-    recover_projected(&correlation, &volatility, lipschitz, initial).ok_or_else(|| {
-        "Maximum diversification failed to converge to a verified positive-risk solution.".into()
+    recover_projected(
+        &correlation,
+        &volatility,
+        lipschitz,
+        initial,
+        recovery_iterations,
+    ).ok_or_else(|| {
+        match solver_failure {
+            Some(status) => format!(
+                "Maximum diversification failed to converge: Clarabel terminated with {status:?} and projected recovery did not produce a verified positive-risk solution."
+            ),
+            None => "Maximum diversification projected recovery failed to converge to a verified positive-risk solution.".into(),
+        }
     })
 }
 
@@ -889,20 +942,30 @@ mod unit_tests {
 
         assert_feasible(&weights);
 
+        // Closed form: z is proportional to C^-1 1 on the simplex and
+        // w_i is proportional to z_i / sigma_i, so the optimum is
+        // (11, 6, 18) / 35.
+        for (weight, expected) in weights.iter().zip([11.0 / 35.0, 6.0 / 35.0, 18.0 / 35.0]) {
+            assert!(
+                (weight - expected).abs() <= 1e-7,
+                "weight={weight}, expected={expected}"
+            );
+        }
+
         let optimum = diversification_ratio(&cov, &weights);
 
-        assert!(optimum.is_finite());
+        assert!((optimum - 1.505_199_322_3).abs() <= 1e-6);
         assert!(optimum >= diversification_ratio(&cov, &[1.0 / 3.0; 3]));
 
         for i in 0..3 {
             for j in 0..3 {
-                if i == j || weights[j] < 1e-3 {
+                if i == j {
                     continue;
                 }
 
                 let mut perturbed = weights.clone();
-                perturbed[i] += 1e-3;
-                perturbed[j] -= 1e-3;
+                perturbed[i] += 1e-4;
+                perturbed[j] -= 1e-4;
 
                 assert!(optimum > diversification_ratio(&cov, &perturbed));
             }
@@ -1083,5 +1146,71 @@ mod unit_tests {
 
         assert!(error.contains("working precision"));
         assert!(!error.contains("zero-risk"));
+    }
+}
+
+#[cfg(test)]
+mod termination_audit {
+    use super::*;
+
+    fn limited_settings() -> DefaultSettings<f64> {
+        DefaultSettings {
+            max_iter: 1,
+            verbose: false,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn failed_solver_candidate_is_not_accepted() {
+        let c = [
+            1.0, 0.5, 0.5, 0.0, 0.5, 1.0, 0.0, 0.5, 0.5, 0.0, 1.0, 0.5, 0.0, 0.5, 0.5, 1.0,
+        ];
+
+        assert_eq!(
+            solve_with(limited_settings(), &c, 4).unwrap_err(),
+            SolverStatus::MaxIterations
+        );
+
+        let outcome = hybrid_base(&c, 4, limited_settings());
+
+        assert_eq!(outcome.solver_failure, Some(SolverStatus::MaxIterations));
+
+        assert_ne!(
+            outcome.candidate.as_ref().map(|(method, _)| *method),
+            Some("certified_fallback")
+        );
+
+        let weights = compute_mdp_with_settings(&c, limited_settings(), MAX_ITERATIONS).unwrap();
+
+        assert!(certificate(&c, &weights));
+    }
+
+    #[test]
+    fn distinguishes_solver_and_recovery_failures() {
+        let c = [
+            1.0, 0.5, 0.5, 0.0, 0.5, 0.5, 1.0, 0.0, 0.5, 0.0, 0.5, 0.0, 1.0, 0.5, 0.0, 0.0, 0.5,
+            0.5, 1.0, -0.5, 0.5, 0.0, 0.0, -0.5, 1.0,
+        ];
+
+        let normal = compute_mdp_with_settings(
+            &c,
+            DefaultSettings {
+                verbose: false,
+                ..Default::default()
+            },
+            0,
+        )
+        .unwrap_err();
+
+        let forced = compute_mdp_with_settings(&c, limited_settings(), 0).unwrap_err();
+
+        assert!(normal.contains("projected recovery"));
+        assert!(!normal.contains("Clarabel"));
+
+        assert!(forced.contains("MaxIterations"));
+        assert!(forced.contains("projected recovery"));
+
+        assert_ne!(normal, forced);
     }
 }

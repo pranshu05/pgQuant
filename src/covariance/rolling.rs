@@ -269,23 +269,19 @@ pub fn pgquant_rolling_cov_matrix(
     pgrx::spi::Error,
 > {
     if window < 2 {
-        pgrx::error!("pgquant_rolling_cov_matrix: Window size must be greater than 1");
+        pgrx::error!("Window size must be greater than 1");
     }
 
     let window = window as usize;
 
-    let Some((symbols, dates, data)) =
-        fetch_and_align_returns_with_dates(query, 0, "pgquant_rolling_cov_matrix")?
-    else {
+    let Some((symbols, dates, data)) = fetch_and_align_returns_with_dates(query, 0, "")? else {
         return Ok(TableIterator::new(std::iter::empty()));
     };
 
-    let rolling = RollingCovariance::new(data, window)
-        .unwrap_or_else(|e| pgrx::error!("pgquant_rolling_cov_matrix: {}", e));
+    let rolling = RollingCovariance::new(data, window).unwrap_or_else(|e| pgrx::error!("{}", e));
 
     let rows = rolling.enumerate().map(move |(offset, result)| {
-        let covariance =
-            result.unwrap_or_else(|e| pgrx::error!("pgquant_rolling_cov_matrix: {}", e));
+        let covariance = result.unwrap_or_else(|e| pgrx::error!("{}", e));
 
         let date = dates[offset + window - 1];
 
@@ -492,6 +488,37 @@ mod unit_tests {
 #[pg_schema]
 mod tests {
     use super::*;
+
+    #[pg_test(error = "Window size must be greater than 1")]
+    fn rolling_covariance_sql_alias_invalid_window() {
+        Spi::run("SELECT * FROM pgq_rolling_cov_matrix('SELECT 1', 1)").unwrap();
+    }
+
+    #[pg_test(error = "Returns must contain only finite values")]
+    fn rolling_covariance_sql_alias_nan() {
+        Spi::run(
+            "SELECT * FROM pgq_rolling_cov_matrix($$
+                SELECT * FROM (VALUES
+                    ('A'::text, DATE '2026-01-01', 'NaN'::float8),
+                    ('B'::text, DATE '2026-01-01', 0.02::float8)
+                ) AS t(symbol, date, ret)
+            $$, 2)",
+        )
+        .unwrap();
+    }
+
+    #[pg_test(error = "duplicate symbol/date pair for A on 2026-01-01")]
+    fn rolling_covariance_sql_alias_duplicate() {
+        Spi::run(
+            "SELECT * FROM pgq_rolling_cov_matrix($$
+                SELECT * FROM (VALUES
+                    ('A'::text, DATE '2026-01-01', 0.01::float8),
+                    ('A'::text, DATE '2026-01-01', 0.02::float8)
+                ) AS t(symbol, date, ret)
+            $$, 2)",
+        )
+        .unwrap();
+    }
 
     const PANEL: &str = "
         SELECT symbol, date::date, ret

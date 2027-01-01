@@ -140,8 +140,65 @@ The same fit, reported as fit quality instead of coefficients.
   ```
   `r_squared` is the share of variance the factors explain. `adj_r_squared` charges for the number of factors, which is the one to compare across specifications with different `K`.
 
+
+### pgquant_factor_regression_hac
+
+Accepts asset_returns, factor_returns, n_factors and max_lag.
+
+Returns OLS estimates with Newey-West HAC standard errors
+using Bartlett kernel weights.
+
+- Supply observations in chronological order.
+- Maximum lag must be between zero and T - 1.
+- Finite-sample correction: T / (T - K - 1).
+- Lag zero corresponds to HC1 standard errors.
+- P-values use Student-t with T - K - 1 degrees of freedom.
+- Returns the same columns as conventional factor regression.
+- Short alias: pgq_factor_regression_hac.
+
+Reference: Newey and West (1987).
+
+## Numerical behavior
+
+Factor regression uses QR decomposition after independently scaling
+the response and each factor column by powers of two. Coefficients
+and standard errors are restored to their original units, while
+goodness-of-fit and inference statistics are computed in normalized
+coordinates. This reduces avoidable intermediate overflow and underflow.
+
+The existing relative rank threshold of `1e-12` is retained and
+applied to the normalized design matrix. Rank-deficient designs
+remain unsupported, including when the response is constant.
+
+For an exactly constant response and a full-rank design:
+
+- The intercept equals the constant response.
+- All factor coefficients and standard errors are zero.
+- Both R-squared statistics are `1.0`, following pgQuant's convention.
+- The residual standard error is zero.
+
+For zero standard errors, a nonzero coefficient has a signed infinite
+t-statistic and a p-value of zero. A zero coefficient has undefined
+t-statistic and p-value, represented by `NaN`.
+
+Near the lower end of the floating-point range, candidate exact fits
+may be recovered when bounded exact binary arithmetic certifies every
+original observation. An inconclusive certificate does not establish
+an exact fit, and the normal numerical safeguards remain in effect.
+
+Scaling improves numerical robustness but does not eliminate the
+limitations of binary64 arithmetic. Extremely ill-conditioned
+designs, very large differences within one column, and results near
+the limits of representability may still cause loss of precision or
+explicit numerical range errors. In particular, conservative range
+checks may reject some regressions at subnormal scales.
+
+The normalization and validation steps introduce additional
+computational work. Their performance cost depends on the number
+of observations, factors and input scales.
+
 ## Errors
 
-`pgquant_portfolio_sort` rejects a bucket count below `1` and any non-finite characteristic value. It and the four construct functions reject a duplicate `(symbol, date)` pair in the query result with `<function>: duplicate symbol/date pair for <symbol> on <date>`, naming the function that refused it, rather than letting the second row shadow the first.
+`pgquant_portfolio_sort` rejects a bucket count below `1` and any non-finite characteristic value. It and the four construct functions reject a duplicate `(symbol, date)` pair in the query result with `duplicate symbol/date pair for <symbol> on <date>`, rather than letting the second row shadow the first.
 
 The regression needs `T > K + 1`: strictly more observations than parameters, intercept included. Fewer raises an error rather than returning a fit with no residual degrees of freedom. `n_factors` below `1` is rejected, and the length of `factor_returns` must be exactly `T * K`.

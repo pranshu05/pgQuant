@@ -1,9 +1,10 @@
 use pgrx::prelude::*;
+use statrs::distribution::{ContinuousCDF, Normal};
 
 /// Shared validation for the performance ratios: at least two finite
 /// observations, a finite per-period risk-free rate, and a positive
 /// annualization factor.
-fn validate_ratio_inputs(
+pub(crate) fn validate_ratio_inputs(
     returns: &[f64],
     risk_free: f64,
     periods_per_year: i32,
@@ -33,7 +34,7 @@ fn validate_ratio_inputs(
 /// 0.0010000000000000007), which turns its "zero" standard deviation into a
 /// tiny positive number. Welford's update keeps `m2` at exactly zero for any
 /// constant series.
-fn mean_and_m2(returns: &[f64]) -> (f64, f64) {
+pub(crate) fn mean_and_m2(returns: &[f64]) -> (f64, f64) {
     let mut mean = 0.0;
     let mut m2 = 0.0;
     for (index, &value) in returns.iter().enumerate() {
@@ -133,6 +134,85 @@ pub fn compute_sharpe(
     }
 
     Ok((mean_return - risk_free) / stddev * (periods_per_year as f64).sqrt())
+}
+
+/// Computes the probability that the true per-period Sharpe ratio
+/// exceeds the supplied per-period benchmark, assuming zero risk-free rate.
+///
+/// Uses sample standard deviation for Sharpe and standardized central
+/// moments for skewness and raw (non-excess) kurtosis.
+pub fn compute_probabilistic_sharpe(
+    returns: &[f64],
+    benchmark_sharpe: f64,
+) -> Result<f64, &'static str> {
+    validate_ratio_inputs(returns, 0.0, 1)?;
+
+    if !benchmark_sharpe.is_finite() {
+        return Err("Benchmark Sharpe ratio must be finite");
+    }
+
+    let n = returns.len() as f64;
+    let (mean, m2) = mean_and_m2(returns);
+
+    if m2 <= 0.0 {
+        return Err(
+            "Probabilistic Sharpe ratio is undefined: the returns have zero standard deviation",
+        );
+    }
+
+    if !mean.is_finite() || !m2.is_finite() {
+        return Err("Probabilistic Sharpe ratio is undefined: non-finite return moments");
+    }
+
+    let sample_stddev = (m2 / (n - 1.0)).sqrt();
+    let population_stddev = (m2 / n).sqrt();
+    let sharpe = mean / sample_stddev;
+
+    let mut skewness = 0.0;
+    let mut kurtosis = 0.0;
+
+    for &value in returns {
+        let z = (value - mean) / population_stddev;
+        skewness += z.powi(3);
+        kurtosis += z.powi(4);
+    }
+
+    skewness /= n;
+    kurtosis /= n;
+
+    let denominator_squared = 1.0 - skewness * sharpe + (kurtosis - 1.0) * sharpe.powi(2) / 4.0;
+
+    // Account for cancellation when the denominator is numerically zero.
+    let tolerance = 16.0
+        * f64::EPSILON
+        * (1.0 + (skewness * sharpe).abs() + ((kurtosis - 1.0) * sharpe.powi(2) / 4.0).abs());
+
+    if !denominator_squared.is_finite() || denominator_squared <= tolerance {
+        return Err(
+            "Probabilistic Sharpe ratio is undefined: denominator must be finite and positive",
+        );
+    }
+
+    let statistic = (sharpe - benchmark_sharpe) * (n - 1.0).sqrt() / denominator_squared.sqrt();
+
+    if statistic.is_nan() {
+        return Err("Probabilistic Sharpe ratio is undefined: invalid test statistic");
+    }
+
+    let normal = Normal::new(0.0, 1.0).expect("standard normal parameters are valid");
+
+    Ok(normal.cdf(statistic))
+}
+
+/// Returns the probabilistic Sharpe ratio as a probability in [0, 1].
+/// Both Sharpe ratios are per-period, without annualization.
+#[pg_extern]
+pub fn pgquant_probabilistic_sharpe(
+    returns: Vec<f64>,
+    benchmark_sharpe: default!(f64, 0.0),
+) -> f64 {
+    compute_probabilistic_sharpe(&returns, benchmark_sharpe)
+        .unwrap_or_else(|e| pgrx::error!("{}", e))
 }
 
 /// Standalone mathematical computation for the annualized Sortino ratio.
@@ -334,6 +414,93 @@ mod unit_tests {
     //                        = 4.3474130238568325
     fn worked_example() -> Vec<f64> {
         vec![0.02, -0.01, 0.03, 0.0]
+    }
+
+    #[test]
+    fn test_probabilistic_sharpe_degenerate_denominator() {
+        // A negatively skewed two-point distribution whose
+        // theoretical denominator is zero.
+        let shift = -4.0 * 5.0_f64.sqrt() / 3.0;
+        let returns = [
+            shift - 4.0,
+            shift + 1.0,
+            shift + 1.0,
+            shift + 1.0,
+            shift + 1.0,
+        ];
+
+        assert_eq!(
+            compute_probabilistic_sharpe(&returns, 0.0).unwrap_err(),
+            "Probabilistic Sharpe ratio is undefined: denominator must be finite and positive"
+        );
+    }
+
+    #[test]
+    fn test_probabilistic_sharpe_hand_computed() {
+        // Mean = 0.01, sample variance = 0.001 / 3.
+        // Sharpe = sqrt(0.3), skewness = 0,
+        // raw kurtosis = 1.36.
+        let result = compute_probabilistic_sharpe(&[0.02, -0.01, 0.03, 0.0], 0.0).unwrap();
+
+        assert!((result - 0.8253967984076991).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_probabilistic_sharpe_benchmark_monotonicity() {
+        let returns = worked_example();
+
+        let low = compute_probabilistic_sharpe(&returns, -0.5).unwrap();
+        let middle = compute_probabilistic_sharpe(&returns, 0.0).unwrap();
+        let high = compute_probabilistic_sharpe(&returns, 0.5).unwrap();
+        let extreme = compute_probabilistic_sharpe(&returns, 100.0).unwrap();
+
+        assert!(low > middle);
+        assert!(middle > high);
+        assert!(extreme < 1e-10);
+    }
+
+    #[test]
+    fn test_probabilistic_sharpe_equal_benchmark() {
+        let returns = worked_example();
+        let sharpe = compute_sharpe(&returns, 0.0, 1).unwrap();
+        let probability = compute_probabilistic_sharpe(&returns, sharpe).unwrap();
+
+        assert!((probability - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_probabilistic_sharpe_sample_size() {
+        let short = vec![0.02, -0.01, 0.03, 0.0];
+        let mut long = short.repeat(20);
+
+        // Adjust the mean to preserve the sample Sharpe.
+        let target = compute_sharpe(&short, 0.0, 1).unwrap();
+        let (mean, m2) = mean_and_m2(&long);
+        let stddev = (m2 / (long.len() as f64 - 1.0)).sqrt();
+        let shift = target * stddev - mean;
+
+        for value in &mut long {
+            *value += shift;
+        }
+
+        let long_sharpe = compute_sharpe(&long, 0.0, 1).unwrap();
+        assert!((target - long_sharpe).abs() < 1e-12);
+
+        let p_short = compute_probabilistic_sharpe(&short, 0.0).unwrap();
+        let p_long = compute_probabilistic_sharpe(&long, 0.0).unwrap();
+
+        assert!(p_long > p_short);
+    }
+
+    #[test]
+    fn test_probabilistic_sharpe_invalid_inputs() {
+        assert!(compute_probabilistic_sharpe(&[], 0.0).is_err());
+        assert!(compute_probabilistic_sharpe(&[0.01], 0.0).is_err());
+        assert!(compute_probabilistic_sharpe(&[0.01; 10], 0.0).is_err());
+        assert!(compute_probabilistic_sharpe(&[0.01, f64::NAN], 0.0).is_err());
+        assert!(compute_probabilistic_sharpe(&[0.01, f64::INFINITY], 0.0).is_err());
+        assert!(compute_probabilistic_sharpe(&[0.01, 0.02], f64::NAN).is_err());
+        assert!(compute_probabilistic_sharpe(&[0.01, 0.02], f64::INFINITY).is_err());
     }
 
     #[test]
@@ -603,6 +770,27 @@ mod unit_tests {
 #[pg_schema]
 mod tests {
     use super::*;
+
+    #[pg_test]
+    fn test_pg_probabilistic_sharpe_sql() {
+        let probability = Spi::get_one::<f64>(
+            "SELECT pgquant_probabilistic_sharpe(
+                ARRAY[0.02, -0.01, 0.03, 0.0]::DOUBLE PRECISION[])",
+        )
+        .unwrap()
+        .unwrap();
+
+        let alias = Spi::get_one::<f64>(
+            "SELECT pgq_probabilistic_sharpe(
+                ARRAY[0.02, -0.01, 0.03, 0.0]::DOUBLE PRECISION[], 0.0)",
+        )
+        .unwrap()
+        .unwrap();
+
+        assert!((0.0..=1.0).contains(&probability));
+        assert!((probability - 0.8253967984076991).abs() < 1e-10);
+        assert_eq!(probability, alias);
+    }
 
     #[pg_test]
     fn test_pg_quant_sharpe_sortino() {

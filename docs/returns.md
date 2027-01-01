@@ -200,7 +200,7 @@ FROM rets ORDER BY symbol;
 
 ## Errors
 
-Prices are checked, not repaired. A non-positive or non-finite price raises an error naming the function, the symbol and the date, and the whole query fails rather than returning a partial series. The same rule applies to the single-pair functions, which report whether the current or the previous price was at fault.
+Prices are checked, not repaired. A non-positive or non-finite price raises an error naming the symbol and the date, and the whole query fails rather than returning a partial series. The same rule applies to the single-pair functions, which report whether the current or the previous price was at fault.
 
 The array functions reject `NaN` and infinity. The simple-return ones additionally reject values below `-1.0`, since a simple return cannot lose more than everything; `-1.0` itself is accepted. Log returns have no such floor, and the log functions do not apply one.
 

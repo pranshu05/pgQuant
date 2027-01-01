@@ -132,6 +132,28 @@ The Gaussian VaR and ES of a portfolio, straight from its weights and a covarian
 
   The weights don't have to sum to `1`, unlike in `pgquant_risk_decomposition`, so long-short books work. Positions in currency work too, and then all four columns are in currency. The horizon is that of the covariance matrix: daily covariances give a one-day VaR. A `NULL` weights array or a `NULL` covariance matrix raises an error naming the argument, as does a matrix that is asymmetric beyond rounding or a portfolio variance that is not positive.
 
+### `pgquant_es_decomposition(query TEXT, weights DOUBLE PRECISION[], confidence DOUBLE PRECISION DEFAULT 0.975)`
+Which position contributes how much to the portfolio's historical ES.
+
+- **Arguments:** `query`, returning `(symbol, date, simple_return)`; `weights`, one per symbol in alphabetical order, which don't have to sum to `1`; `confidence`, strictly between `0` and `1`.
+- **Returns:** `TABLE(asset_index INTEGER, weight DOUBLE PRECISION, marginal_es DOUBLE PRECISION, component_es DOUBLE PRECISION, pct_es DOUBLE PRECISION, portfolio_es DOUBLE PRECISION)`, one row per symbol. `asset_index` starts at `0`.
+- **Tail:** with `T` dates, the `k = max(1, round((1 - confidence) * T))` dates with the lowest portfolio return, the same count as `pgquant_es_historical`. Of two equal portfolio returns, the earlier date is taken first.
+- **Columns:** `marginal_es` is minus the asset's mean return on those dates, `component_es = weight * marginal_es`, and `pct_es = component_es / portfolio_es` (`NULL` when `portfolio_es` is zero). A hedge can have a negative component.
+- **Euler identity:** the `component_es` values sum to `portfolio_es`.
+- **Missing dates:** only dates that every symbol has are used, as in `pgquant_portfolio_returns`. At least two are needed.
+- **Example:**
+  ```sql
+  SELECT * FROM pgquant_es_decomposition(
+      $$SELECT symbol, date, simple_return FROM rets$$,
+      ARRAY[0.6, 0.4],
+      0.975
+  );
+  ```
+
+`marginal_es` is the asset's mean return conditional on the portfolio being in its tail. It is the same as the Gaussian derivative of ES with respect to the weight only when returns are elliptically distributed.
+
+Alias: `pgq_es_decomposition`.
+
 ### `pgquant_var_t(mean DOUBLE PRECISION, stddev DOUBLE PRECISION, dof DOUBLE PRECISION, confidence DOUBLE PRECISION)`
 Computes the Student-t Value at Risk using the inverse cumulative distribution function.
 - **Arguments:**
@@ -176,6 +198,110 @@ The Cornish-Fisher expansion adjusts the normal quantile using the sample skewne
   SELECT pgquant_es_cf(ARRAY[0.01, -0.02, 0.03, -0.05, 0.0, 0.02]::double precision[], 0.95);
   ```
 
+## Extreme value theory: peaks over threshold
+
+The peaks-over-threshold method models losses beyond a positive
+threshold using a generalized Pareto distribution (GPD). Unlike
+historical VaR and ES, it extrapolates the fitted tail beyond the
+empirical quantiles.
+
+### `pgquant_evt_tail(returns DOUBLE PRECISION[], threshold DOUBLE PRECISION, confidence DOUBLE PRECISION DEFAULT 0.99)`
+
+Alias: `pgq_evt_tail`.
+
+The function converts returns to losses (`L = -r`) and retains strict
+exceedances `y = L - threshold` where `L > threshold`.
+
+The GPD scale (`sigma`) and shape (`xi`) are fitted using the
+Hosking-Wallis probability-weighted moments (PWM) estimator.
+The fit is deterministic and non-iterative.
+
+For sorted exceedances, the survival-weighted sample moments are:
+
+- `a0 = mean(y)`
+- `a1 = mean(y_i * (m - i) / (m - 1))`, using one-based ranks
+  `i = 1, ..., m` for `m` exceedances.
+
+The fitted parameters are:
+
+- `sigma = 2 * a0 * a1 / (a0 - 2 * a1)`
+- `xi = 1 - 2 * a1 / (a0 - 2 * a1)`
+
+The function returns one row:
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `threshold` | DOUBLE PRECISION | Input loss threshold |
+| `n_exceedances` | INTEGER | Number of losses strictly above the threshold |
+| `sigma` | DOUBLE PRECISION | Fitted GPD scale |
+| `xi` | DOUBLE PRECISION | Fitted GPD shape |
+| `var` | DOUBLE PRECISION | Tail value at risk |
+| `es` | DOUBLE PRECISION | Tail expected shortfall, or NULL |
+
+With `p = n_exceedances / n` and confidence `q`, the extrapolated
+VaR is:
+
+- `VaR = threshold + (sigma / xi) * ((p / (1 - q))^xi - 1)`
+  when `xi != 0`.
+- `VaR = threshold + sigma * ln(p / (1 - q))` when `xi = 0`.
+
+For `xi < 1`, expected shortfall is:
+
+`ES = (VaR + sigma - xi * threshold) / (1 - xi)`.
+
+ES is returned as NULL when `xi >= 1`, because the fitted distribution
+has no finite mean. Standard PWM on positive, non-degenerate
+exceedances produces `xi < 1` in exact arithmetic. A fitted shape near
+one is at the boundary of what this estimator can reliably fit.
+The NULL-ES branch is a defensive safeguard in tail extrapolation,
+not a claim that PWM can consistently estimate shapes above one.
+
+Near-constant exceedances can make the moment denominator numerically
+degenerate and are rejected instead of returning unreliable parameters.
+
+**Validation:**
+
+- At least 20 finite returns are required.
+- The threshold must be positive and finite.
+- At least 10 strict exceedances are required.
+- Confidence must be strictly between zero and one.
+- Confidence must exceed `1 - n_exceedances / n`.
+- Degenerate fits and non-finite computed results raise errors.
+
+**Example:**
+
+```sql
+SELECT *
+FROM pgquant_evt_tail(
+    ARRAY(
+        SELECT -i::float8 / 1000.0
+        FROM generate_series(1, 40) AS g(i)
+        ORDER BY i
+    ),
+    0.02,
+    0.99
+);
+```
+
+### Comparison with historical risk estimation
+
+A deterministic regression fixture contains 10,000 observations:
+8,000 zero returns and 2,000 losses generated from GPD exceedances
+with threshold 0.02, scale 0.02 and shape 0.5.
+
+At 99% confidence:
+
+| Estimator | VaR | ES |
+| --- | ---: | ---: |
+| Historical | 0.149748 | 0.283320 |
+| EVT | 0.147954 | 0.291684 |
+
+These are reproducible results from a synthetic fixture, not a
+guarantee that EVT always produces larger risk estimates.
+
+Reference: Hosking, J. R. M. and Wallis, J. R. (1987),
+*Parameter and Quantile Estimation for the Generalized Pareto Distribution*.
+
 ## Rolling VaR and ES
 
 A single VaR describes one sample. A rolling series shows how the estimate moved, using the historical method over a window.
@@ -194,6 +320,38 @@ Each output row's `date` identifies the last observation included in the rolling
   ) ORDER BY symbol, date;
   ```
   Symbols with fewer than `window` observations produce no rows at all.
+
+## Rolling Sharpe ratio
+
+### `pgquant_rolling_sharpe(query TEXT, window INTEGER DEFAULT 250, risk_free DOUBLE PRECISION DEFAULT 0.0, periods_per_year INTEGER DEFAULT 252)`
+
+Computes the annualized Sharpe ratio over a rolling window for each symbol.
+
+```sql
+SELECT *
+FROM pgquant_rolling_sharpe(
+    $$SELECT symbol, date, simple_return FROM rets$$,
+    250, 0.0, 252
+)
+ORDER BY symbol, date;
+```
+
+Returns `(symbol TEXT, date DATE, sharpe DOUBLE PRECISION)`.
+
+Each rolling value exactly matches the scalar `pgquant_sharpe` function applied to the same window.
+
+`risk_free` is a per-period rate on the same scale as the returns, as in `pgquant_sharpe`, not an annual rate. Passing an annual `0.05` with daily returns gives a Sharpe about `sqrt(252)` too small, with no error.
+
+- Windows end at the output date, inclusive.
+- Results begin at the window-th observation.
+- Symbols with insufficient observations produce no rows.
+- Window size must be greater than one.
+- Periods per year must be positive.
+- Negative finite risk-free rates are accepted.
+- Non-finite returns and duplicate symbol/date pairs are rejected.
+- A constant-return window aborts the entire query with the scalar zero-standard-deviation error.
+
+Alias: `pgq_rolling_sharpe`.
 
 ## Backtesting a VaR model
 
@@ -324,6 +482,42 @@ SELECT round(pgquant_sharpe(r, 0.0, 252)::numeric, 3)  AS sharpe,
 FROM (SELECT array_agg(simple_return ORDER BY date) AS r FROM rets) t;
 ```
 
+### `pgquant_probabilistic_sharpe(returns DOUBLE PRECISION[], benchmark_sharpe DOUBLE PRECISION DEFAULT 0.0)`
+
+Estimates the probability that the true Sharpe ratio exceeds a specified
+benchmark, accounting for sample size, skewness, and raw kurtosis.
+
+Reference: Bailey and Lopez de Prado (2012),
+*The Sharpe Ratio Efficient Frontier*.
+
+The formula is:
+
+`PSR = Phi((SR - benchmark) * sqrt(n - 1) / sqrt(1 - skewness * SR + (kurtosis - 1) * SR^2 / 4))`
+
+Both Sharpe ratios are per-period, without annualization.
+Sharpe uses sample standard deviation, while skewness and raw kurtosis
+use standardized central moments. The risk-free rate is zero.
+
+The result is a probability between 0 and 1.
+
+```sql
+SELECT pgquant_probabilistic_sharpe(
+    ARRAY[0.02, -0.01, 0.03, 0.0]::DOUBLE PRECISION[],
+    0.0
+);
+-- Approximately 0.8253967984
+```
+
+For the same Sharpe ratio above the benchmark, a larger sample
+provides stronger statistical evidence.
+
+The function rejects fewer than two observations, non-finite inputs,
+zero standard deviation, and non-finite or nonpositive denominator terms.
+Denominators indistinguishable from zero within floating-point rounding
+tolerance are also rejected.
+
+Alias: `pgq_probabilistic_sharpe`.
+
 ### `pgquant_sharpe(returns DOUBLE PRECISION[], risk_free DOUBLE PRECISION, periods_per_year INTEGER)`
 - **Arguments:** `returns`; `risk_free`, per period; `periods_per_year`.
 - **Returns:** `DOUBLE PRECISION`, `(mean(r) - risk_free) / stddev_samp(r) * sqrt(periods_per_year)`. The standard deviation is the sample one (`n - 1`), the same as PostgreSQL's `stddev_samp`.
@@ -387,6 +581,35 @@ FROM (SELECT array_agg(simple_return ORDER BY date) AS r FROM rets) t;
   ```
   Tracking error alone says how much the portfolio deviates; the information ratio says whether the deviation paid.
 
+### Kelly fraction
+
+`pgquant_kelly_fraction(returns, risk_free = 0)` returns one row with
+`full_kelly` and `half_kelly`, the growth-optimal fraction of capital for a
+per-period return series:
+
+```sql
+SELECT round(full_kelly::numeric, 4) AS full_kelly,
+       round(half_kelly::numeric, 4) AS half_kelly
+FROM pgquant_kelly_fraction(ARRAY[0.21, 0.01, -0.19]::float8[], 0.0);
+-- full_kelly | half_kelly
+--     0.2500 |     0.1250
+```
+
+The unrounded values print as `0.2500000000000002` and `0.1250000000000001`,
+because the mean carries rounding dust; the figures are exact only up to that.
+
+`full_kelly = (mean(returns) - risk_free) / var_samp(returns)`, using sample
+variance with an `n - 1` denominator to match `pgquant_sharpe`, and
+`half_kelly = full_kelly / 2`. The fraction is per-period: a daily series
+gives a daily fraction, which must be annualised by the caller before
+comparing it with annual figures.
+
+A negative excess mean gives a negative fraction, meaning the growth-optimal
+position is short; it is not floored at zero. Small variance can give a
+fraction above 1, which implies leverage and the drawdown that comes with it,
+so treat large values as a warning rather than a target. Fewer than two
+returns, non-finite input, or zero variance raise an error.
+
 ## Errors
 
 `confidence` must be strictly between `0` and `1` everywhere it appears. The parametric VaR and ES functions also require a strictly positive, finite standard deviation, and the Student-t versions a strictly positive `dof`; a constant series has no Gaussian or t VaR to report.
@@ -395,9 +618,114 @@ Return arrays must be non-empty and finite. `pgquant_max_drawdown`, `pgquant_dra
 
 The ratios need at least two observations, and a positive `periods_per_year`. Each raises an error when its denominator vanishes: zero standard deviation for Sharpe, no shortfall for Sortino, no drawdown for Calmar, zero benchmark variance for beta and alpha.
 
-`pgquant_rolling_var_es` rejects a duplicate `(symbol, date)` pair in its query result with `<function>: duplicate symbol/date pair for <symbol> on <date>` rather than letting the second row shadow the first.
+`pgquant_rolling_var_es` rejects a duplicate `(symbol, date)` pair in its query result with `pgquant_rolling_var_es: duplicate symbol/date pair for <symbol> on <date>` rather than letting the second row shadow the first. The name in that message is the canonical one, so a caller who used the `pgq_` alias sees it too.
 
 `pgquant_var_backtest` needs two arrays of equal length, and returns `NULL` for the statistics that are undefined rather than raising an error, since "no exceptions at all" is a result rather than a mistake.
+
+## Jarque-Bera Normality Test
+
+`pgquant_jarque_bera(returns)` tests whether an iid return
+series is consistent with normality based on skewness
+and excess kurtosis.
+
+Alias: `pgq_jarque_bera(returns)`.
+
+```sql
+SELECT *
+FROM pgquant_jarque_bera(
+    ARRAY[0.01, -0.02, 0.03, -0.05,
+          0.02, 0.0, 0.01, -0.01]::float8[]
+);
+```
+
+The function returns one row containing:
+
+| Column | Description |
+| --- | --- |
+| `statistic` | Jarque-Bera test statistic |
+| `p_value` | Asymptotic chi-squared upper-tail probability |
+| `skewness` | Population-moment skewness |
+| `excess_kurtosis` | Population-moment kurtosis minus three |
+
+The statistic is calculated as:
+
+`JB = (n / 6) * (S^2 + K^2 / 4)`
+
+where `S` is skewness, `K` is excess kurtosis, and
+`n` is the number of observations.
+
+The p-value is computed as `exp(-JB / 2)`, using the
+chi-squared distribution with two degrees of freedom.
+
+### Validation and interpretation
+
+- At least four observations are required.
+- NaN and infinite returns are rejected.
+- Standard deviation must be strictly positive and finite.
+- A p-value below 0.05 indicates rejection of normality
+  at the 5% significance level.
+- A large p-value does not establish normality.
+- The p-value is asymptotic and may be unreliable for
+  small samples.
+- The test assumes independent and identically distributed
+  observations.
+- Very large statistics may produce a p-value of zero
+  due to floating-point underflow.
+
+## Augmented Dickey-Fuller test for stationarity
+
+Regressing one series on another assumes that both are stationary. Two series that only trend together give a high R-squared and a large t-statistic that mean nothing. This test checks a series before you rely on such a regression.
+
+### `pgquant_adf_test(series DOUBLE PRECISION[], lags INTEGER DEFAULT 0)`
+
+Alias: `pgq_adf_test`.
+
+- **Arguments:** `series`, the levels to test in time order; `lags`, the number of lagged differences in the regression. Zero gives the plain Dickey-Fuller test. More lags absorb autocorrelation in the changes.
+- **Returns:** `TABLE(statistic DOUBLE PRECISION, lags INT, n_obs INT, critical_1pct DOUBLE PRECISION, critical_5pct DOUBLE PRECISION, critical_10pct DOUBLE PRECISION, stationary_5pct BOOLEAN)`.
+- **Example:** a series that moves around a fixed level, and its running total, which does not:
+  ```sql
+  WITH steps AS (
+      SELECT i, ((i * i * 7 + i * 3) % 11)::float8 - 4.5 AS e
+      FROM generate_series(1, 60) AS g(i)
+  ),
+  series AS (
+      SELECT array_agg(e ORDER BY i) AS level,
+             array_agg(total ORDER BY i) AS running_total
+      FROM (SELECT i, e, sum(e) OVER (ORDER BY i) AS total FROM steps) AS s
+  )
+  SELECT name, round(statistic::numeric, 3) AS statistic, n_obs,
+         round(critical_5pct::numeric, 3) AS critical_5pct, stationary_5pct
+  FROM series,
+       LATERAL (VALUES ('level', level), ('running total', running_total)) AS v(name, y),
+       LATERAL pgquant_adf_test(y);
+  ```
+  ```text
+       name      | statistic | n_obs | critical_5pct | stationary_5pct
+  ---------------+-----------+-------+---------------+-----------------
+   level         |   -20.316 |    59 |        -2.912 | t
+   running total |    -1.553 |    59 |        -2.912 | f
+  ```
+
+The regression has a constant and no trend:
+
+`Δy_t = gamma * y_{t-1} + sum(delta_i * Δy_{t-i}, i = 1..lags) + c + e_t`
+
+`statistic` is `gamma / se(gamma)`. The null hypothesis is `gamma = 0`, a unit root. `n_obs` is the number of observations the regression used, which is `lags + 1` fewer than the length of the series.
+
+### Reading the result
+
+- The test is one-sided. Only a statistic below the critical value rejects a unit root, and `stationary_5pct` is `statistic < critical_5pct`. A large positive statistic is evidence of a unit root, however far it is from zero.
+- Do not compare the statistic with a normal or Student-t table. Under a unit root it follows the Dickey-Fuller distribution, where the 5% critical value is about -2.9 rather than -1.6.
+- The critical values depend on `n_obs`. They come from the response surface `b_inf + b_1/N + b_2/N^2 + b_3/N^3` in [MacKinnon (2010)](https://www.econ.queensu.ca/sites/econ.queensu.ca/files/qed_wp_1227.pdf), Table 2, for one series with a constant.
+- `stationary_5pct = false` does not prove a unit root. The test often misses slow mean reversion in short samples.
+- A series that is stationary around a trend can look like a unit root here, because the regression has no trend term.
+
+### Validation
+
+- At least 20 observations must be left after differencing and lags, because MacKinnon simulated no smaller sample.
+- `lags` must not be negative, and there must be more observations than coefficients. Very long series allow fewer lags, to limit memory: 49 for 100,000 values. The error names the largest `lags` allowed.
+- NaN and infinite values are rejected.
+- A constant series, or one that the regression fits exactly such as a straight line, raises an error, because the t-statistic is undefined.
 
 ## Return series diagnostics
 

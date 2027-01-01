@@ -12,8 +12,8 @@ type RollingVarEsRow = (String, pgrx::datum::Date, f64, f64);
 /// The i-th output row covers the window of `window` observations ending at
 /// observation `i + window - 1`, inclusive — the same convention as
 /// `pgquant_rolling_vol`. Values come from `compute_var_historical` and
-/// `compute_es_historical` on that window, so they match the scalar functions
-/// exactly.
+/// `compute_es_historical` on that window, so they match the scalar functions:
+/// bitwise for VaR, and to rounding for ES.
 pub fn compute_rolling_var_es_series(
     values: &[f64],
     window: usize,
@@ -32,6 +32,29 @@ pub fn compute_rolling_var_es_series(
         return Ok(Vec::new());
     }
 
+    // Use the scalar path for small windows or when tree memory
+    // overhead is disproportionate to the window size.
+    let max_abs = values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+
+    if window < 128
+        || values.len() - window + 1 < window
+        || values.len() / window > 64
+        || max_abs > f64::MAX / (2.0 * window as f64)
+        || values.iter().any(|&v| {
+            (v == 0.0 && v.is_sign_negative()) || (v != 0.0 && v.abs() < f64::MIN_POSITIVE)
+        })
+    {
+        return rolling_scalar(values, window, confidence);
+    }
+
+    rolling_tree(values, window, confidence, max_abs)
+}
+
+fn rolling_scalar(
+    values: &[f64],
+    window: usize,
+    confidence: f64,
+) -> Result<Vec<(f64, f64)>, &'static str> {
     let mut results = Vec::with_capacity(values.len() - window + 1);
     let mut window_vals: VecDeque<f64> = VecDeque::with_capacity(window);
 
@@ -47,6 +70,116 @@ pub fn compute_rolling_var_es_series(
             let window_vec: Vec<f64> = window_vals.iter().copied().collect();
             let (var, es) = compute_var_es_historical(window_vec, confidence)?;
             results.push((var, es));
+        }
+    }
+
+    Ok(results)
+}
+
+// Counts and sums are recomputed from children after each update,
+// avoiding accumulated error from repeatedly adding and subtracting returns.
+struct TailTree {
+    leaves: usize,
+    counts: Vec<usize>,
+    sums: Vec<f64>,
+}
+
+impl TailTree {
+    fn new(size: usize) -> Self {
+        let leaves = size.next_power_of_two();
+        Self {
+            leaves,
+            counts: vec![0; 2 * leaves],
+            sums: vec![0.0; 2 * leaves],
+        }
+    }
+
+    fn update(&mut self, rank: usize, value: f64, insert: bool) {
+        let mut node = self.leaves + rank;
+
+        if insert {
+            self.counts[node] += 1;
+        } else {
+            self.counts[node] -= 1;
+        }
+
+        self.sums[node] = self.counts[node] as f64 * value;
+
+        while node > 1 {
+            node /= 2;
+            self.counts[node] = self.counts[node * 2] + self.counts[node * 2 + 1];
+            self.sums[node] = self.sums[node * 2] + self.sums[node * 2 + 1];
+        }
+    }
+
+    fn lower_tail(&self, coordinates: &[f64], mut k: usize) -> (f64, f64) {
+        let mut node = 1;
+        let mut sum = 0.0;
+
+        while node < self.leaves {
+            let left = node * 2;
+
+            if k <= self.counts[left] {
+                node = left;
+            } else {
+                k -= self.counts[left];
+                sum += self.sums[left];
+                node = left + 1;
+            }
+        }
+
+        let threshold = coordinates[node - self.leaves];
+        (threshold, sum + threshold * k as f64)
+    }
+}
+
+fn rolling_tree(
+    values: &[f64],
+    window: usize,
+    confidence: f64,
+    max_abs: f64,
+) -> Result<Vec<(f64, f64)>, &'static str> {
+    let mut coordinates = values.to_vec();
+    coordinates.sort_unstable_by(f64::total_cmp);
+    coordinates.dedup();
+
+    let mut tree = TailTree::new(coordinates.len());
+
+    let rank = |value: f64| {
+        coordinates
+            .binary_search_by(|v| v.total_cmp(&value))
+            .expect("return must exist in compressed coordinates")
+    };
+
+    let k = (((1.0 - confidence) * window as f64).round() as usize)
+        .max(1)
+        .min(window);
+
+    let mut results = Vec::with_capacity(values.len() - window + 1);
+
+    for (i, &value) in values.iter().enumerate() {
+        if i >= window {
+            let outgoing = values[i - window];
+            tree.update(rank(outgoing), outgoing, false);
+        }
+
+        tree.update(rank(value), value, true);
+
+        if i + 1 >= window {
+            let (threshold, sum) = tree.lower_tail(&coordinates, k);
+            let mean = sum / k as f64;
+
+            // Preserve the scalar calculation near numerical cancellation.
+            let cancellation_bound = 8.0 * f64::EPSILON * k as f64 * max_abs;
+
+            if !sum.is_finite() || mean.abs() <= cancellation_bound {
+                results.push(compute_var_es_historical(
+                    values[i + 1 - window..=i].to_vec(),
+                    confidence,
+                )?);
+            } else {
+                results.push((-threshold, -mean));
+            }
         }
     }
 
@@ -143,6 +276,166 @@ pub fn pgquant_rolling_var_es(
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    #[test]
+    fn test_rolling_matches_scalar_reference() {
+        let mut seed = 42_u64;
+        let random: Vec<f64> = (0..3072)
+            .map(|_| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                ((seed >> 32) as f64 / u32::MAX as f64 - 0.5) * 0.1
+            })
+            .collect();
+
+        let repeated: Vec<f64> = (0..3072).map(|i| (i % 7) as f64 * 0.01 - 0.03).collect();
+
+        let constant = vec![-0.025; 3072];
+
+        for values in [&random, &repeated, &constant] {
+            for window in [2, 64, 256, 1024] {
+                for confidence in [0.01, 0.5, 0.95, 0.9999] {
+                    let actual = compute_rolling_var_es_series(values, window, confidence).unwrap();
+
+                    assert_eq!(actual.len(), values.len() - window + 1);
+
+                    for (i, slice) in values.windows(window).enumerate() {
+                        let expected =
+                            compute_var_es_historical(slice.to_vec(), confidence).unwrap();
+
+                        assert_eq!(actual[i].0.to_bits(), expected.0.to_bits());
+
+                        let error = (actual[i].1 - expected.1).abs();
+                        assert!(
+                            error <= 1e-12,
+                            "ES mismatch at window {i}: {:?} vs {:?}",
+                            actual[i],
+                            expected
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_rolling_preserves_special_finite_values() {
+        let signed_zero: Vec<f64> = (0..2048)
+            .map(|i| if i % 2 == 0 { 0.0 } else { -0.0 })
+            .collect();
+
+        let extreme: Vec<f64> = (0..2048)
+            .map(|i| match i % 3 {
+                0 => f64::MAX,
+                1 => -f64::MAX,
+                _ => 1.0,
+            })
+            .collect();
+
+        for values in [&signed_zero, &extreme] {
+            for confidence in [0.01, 0.5, 0.95] {
+                let actual = compute_rolling_var_es_series(values, 256, confidence).unwrap();
+
+                for (i, slice) in values.windows(256).enumerate() {
+                    let expected = compute_var_es_historical(slice.to_vec(), confidence).unwrap();
+
+                    assert_eq!(actual[i].0.to_bits(), expected.0.to_bits());
+
+                    assert!(
+                        actual[i].1.to_bits() == expected.1.to_bits()
+                            || (actual[i].1.is_nan() && expected.1.is_nan()),
+                        "ES mismatch at window {i}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "manual performance benchmark"]
+    fn benchmark_rolling_var_es() {
+        use std::hint::black_box;
+        use std::time::{Duration, Instant};
+
+        let cases = [
+            (4096, 32),
+            (4096, 128),
+            (4096, 256),
+            (4096, 1024),
+            (16384, 256),
+            (16384, 1024),
+            (100000, 250),
+            (100000, 5000),
+        ];
+
+        println!("N,W,confidence,scalar_ms,tree_ms,speedup,scalar_KiB,tree_KiB,max_es_error");
+
+        for (n, window) in cases {
+            let mut seed = 42_u64;
+            let values: Vec<f64> = (0..n)
+                .map(|_| {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    ((seed >> 32) as f64 / u32::MAX as f64 - 0.5) * 0.1
+                })
+                .collect();
+
+            let max_abs = values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+
+            let mut unique = values.clone();
+            unique.sort_unstable_by(f64::total_cmp);
+            unique.dedup();
+
+            let leaves = unique.len().next_power_of_two();
+
+            let scalar_bytes = 2 * window * std::mem::size_of::<f64>();
+            let tree_bytes = n * std::mem::size_of::<f64>()
+                + 2 * leaves * (std::mem::size_of::<usize>() + std::mem::size_of::<f64>());
+
+            for confidence in [0.5, 0.95, 0.99] {
+                let mut scalar_times = Vec::<Duration>::new();
+                let mut tree_times = Vec::<Duration>::new();
+                let mut max_error = 0.0_f64;
+
+                for _ in 0..3 {
+                    let start = Instant::now();
+
+                    let expected =
+                        black_box(rolling_scalar(black_box(&values), window, confidence).unwrap());
+
+                    scalar_times.push(start.elapsed());
+
+                    let start = Instant::now();
+
+                    let actual = black_box(
+                        rolling_tree(black_box(&values), window, confidence, max_abs).unwrap(),
+                    );
+
+                    tree_times.push(start.elapsed());
+
+                    assert_eq!(expected.len(), actual.len());
+
+                    for (a, b) in expected.iter().zip(&actual) {
+                        assert_eq!(a.0.to_bits(), b.0.to_bits());
+                        max_error = max_error.max((a.1 - b.1).abs());
+                    }
+                }
+
+                scalar_times.sort_unstable();
+                tree_times.sort_unstable();
+
+                let scalar_ms = scalar_times[1].as_secs_f64() * 1000.0;
+                let tree_ms = tree_times[1].as_secs_f64() * 1000.0;
+
+                assert!(max_error <= 1e-12);
+
+                println!(
+                    "{n},{window},{confidence},{scalar_ms:.3},{tree_ms:.3},{:.2},{:.2},{:.2},{max_error:.3e}",
+                    scalar_ms / tree_ms,
+                    scalar_bytes as f64 / 1024.0,
+                    tree_bytes as f64 / 1024.0,
+                );
+            }
+        }
+    }
 
     fn worked_example() -> Vec<f64> {
         // 41 returns in 0.001 steps from -0.019 to 0.021, so the two windows
@@ -309,6 +602,60 @@ mod tests {
         assert!((results[0].2 - 0.0185).abs() < 1e-12);
         assert!((results[1].1 - 0.017).abs() < 1e-12);
         assert!((results[1].2 - 0.0175).abs() < 1e-12);
+    }
+
+    #[pg_test]
+    fn test_rolling_var_es_optimized_sql() {
+        let results = Spi::connect(|client| {
+            let table = client.select(
+                "SELECT symbol, date - DATE '2026-01-01', var, es
+                 FROM pgquant_rolling_var_es(
+                    $query$
+                    SELECT s::text, DATE '2026-01-01' + i,
+                           ((i % 17) - 8 + bias)::float8 / 128.0
+                    FROM (VALUES ('A', 300, 0), ('B', 260, 1),
+                                 ('C', 1, 0)) AS v(s, n, bias)
+                    CROSS JOIN LATERAL generate_series(0, n - 1) AS g(i)
+                    ORDER BY i DESC, s DESC
+                    $query$, 128, 0.95)",
+                None,
+                &[],
+            )?;
+
+            let mut rows = Vec::new();
+            for row in table {
+                rows.push((
+                    row.get::<String>(1)?.unwrap(),
+                    row.get::<i32>(2)?.unwrap(),
+                    row.get::<f64>(3)?.unwrap(),
+                    row.get::<f64>(4)?.unwrap(),
+                ));
+            }
+            Ok::<_, pgrx::spi::Error>(rows)
+        })
+        .unwrap();
+
+        let mut index = 0;
+        for (symbol, n, bias) in [("A", 300, 0), ("B", 260, 1)] {
+            let values: Vec<f64> = (0..n)
+                .map(|i| ((i % 17) - 8 + bias) as f64 / 128.0)
+                .collect();
+
+            for (offset, slice) in values.windows(128).enumerate() {
+                let expected = compute_var_es_historical(slice.to_vec(), 0.95).unwrap();
+                let actual = &results[index];
+
+                assert_eq!(actual.0, symbol);
+                assert_eq!(actual.1, (offset + 127) as i32);
+                assert_eq!(actual.2.to_bits(), expected.0.to_bits());
+                assert!((actual.3 - expected.1).abs() < 1e-12);
+
+                index += 1;
+            }
+        }
+
+        assert_eq!(results.len(), index);
+        assert_eq!(index, 306);
     }
 
     #[pg_test(error = "Window size must be greater than 1")]
