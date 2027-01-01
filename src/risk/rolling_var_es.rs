@@ -12,8 +12,8 @@ type RollingVarEsRow = (String, pgrx::datum::Date, f64, f64);
 /// The i-th output row covers the window of `window` observations ending at
 /// observation `i + window - 1`, inclusive — the same convention as
 /// `pgquant_rolling_vol`. Values come from `compute_var_historical` and
-/// `compute_es_historical` on that window, so they match the scalar functions
-/// exactly.
+/// `compute_es_historical` on that window, so they match the scalar functions:
+/// bitwise for VaR, and to rounding for ES.
 pub fn compute_rolling_var_es_series(
     values: &[f64],
     window: usize,

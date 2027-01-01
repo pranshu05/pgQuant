@@ -19,7 +19,7 @@ Then, in the database you want to use it from:
 ```sql
 CREATE EXTENSION pgquant;
 
--- Which version is installed, e.g. "pgquant 0.18.0".
+-- Which version is installed, e.g. "pgquant 0.19.0".
 SELECT pgquant_version();
 ```
 
@@ -71,13 +71,13 @@ A longer runnable demo, with a CSV of synthetic prices, covariance output and ri
 | Area | What it covers | Docs |
 | --- | --- | --- |
 | Returns | Simple and log returns over a price query, cumulative returns, annualization | [Returns](returns.md) |
-| Risk | VaR and ES (historical, Gaussian, Student-t, Cornish-Fisher), rolling VaR/ES, backtesting, drawdown, Sharpe, Sortino, Calmar, alpha, beta, tracking error, information ratio, Kelly fraction, Jarque-Bera normality | [Risk](risk.md) |
+| Risk | VaR and ES (historical, Gaussian, Student-t, Cornish-Fisher), EVT tail risk (peaks over threshold, generalized Pareto), ES risk contributions per asset, rolling VaR/ES and rolling Sharpe, VaR and ES backtesting, drawdown, Sharpe, Sortino, Calmar, alpha, beta, tracking error, information ratio, Kelly fraction, Jarque-Bera normality, augmented Dickey-Fuller stationarity test | [Risk](risk.md) |
 | Volatility | Rolling volatility, EWMA with maximum-likelihood lambda, GARCH(1,1) with normal or Student-t innovations | [Volatility](volatility.md) |
 | Covariance | Sample, rolling, Ledoit-Wolf shrinkage towards scaled identity and constant correlation, EWMA, RMT eigenvalue clipping, spectral covariance diagnostics | [Covariance](covariance.md) |
 | Factors | Cross-sectional portfolio sorts, SMB/HML/WML and combined Fama-French factors, factor regressions | [Factors](factors.md) |
 | Optimization | Mean-variance (unconstrained and long-only), Black-Litterman with Idzorek confidences, risk parity, hierarchical risk parity, generalized risk budgeting, maximum diversification, risk decomposition | [Optimization](optimization.md) |
 | Derivatives | Black-Scholes-Merton with a continuous dividend yield, Greeks, implied volatility, Cox-Ross-Rubinstein American pricing | [Derivatives](derivatives.md) |
-| Fixed Income | Fixed-coupon bond pricing, Macaulay and modified duration, convexity | [Fixed Income](fixed-income.md) |
+| Fixed Income | Fixed-coupon bond pricing, yield to maturity, Macaulay and modified duration, convexity, Nelson-Siegel fit and evaluation | [Fixed Income](fixed-income.md) |
 
 ## `pgquant_` and `pgq_`
 

@@ -152,6 +152,8 @@ Which position contributes how much to the portfolio's historical ES.
 
 `marginal_es` is the asset's mean return conditional on the portfolio being in its tail. It is the same as the Gaussian derivative of ES with respect to the weight only when returns are elliptically distributed.
 
+Alias: `pgq_es_decomposition`.
+
 ### `pgquant_var_t(mean DOUBLE PRECISION, stddev DOUBLE PRECISION, dof DOUBLE PRECISION, confidence DOUBLE PRECISION)`
 Computes the Student-t Value at Risk using the inverse cumulative distribution function.
 - **Arguments:**
@@ -300,7 +302,6 @@ guarantee that EVT always produces larger risk estimates.
 Reference: Hosking, J. R. M. and Wallis, J. R. (1987),
 *Parameter and Quantile Estimation for the Generalized Pareto Distribution*.
 
-
 ## Rolling VaR and ES
 
 A single VaR describes one sample. A rolling series shows how the estimate moved, using the historical method over a window.
@@ -338,6 +339,8 @@ ORDER BY symbol, date;
 Returns `(symbol TEXT, date DATE, sharpe DOUBLE PRECISION)`.
 
 Each rolling value exactly matches the scalar `pgquant_sharpe` function applied to the same window.
+
+`risk_free` is a per-period rate on the same scale as the returns, as in `pgquant_sharpe`, not an annual rate. Passing an annual `0.05` with daily returns gives a Sharpe about `sqrt(252)` too small, with no error.
 
 - Windows end at the output date, inclusive.
 - Results begin at the window-th observation.

@@ -24,7 +24,8 @@ pgQuant is a PostgreSQL extension written in Rust with `pgrx` that brings quanti
 - Value at Risk and expected shortfall: historical (`pgquant_var_historical`, `pgquant_es_historical`), filtered historical simulation (`pgquant_var_fhs`, `pgquant_es_fhs`), Gaussian (`pgquant_var_gaussian`, `pgquant_es_gaussian`), Student-t (`pgquant_var_t`, `pgquant_es_t`), and Cornish-Fisher with skew and excess kurtosis (`pgquant_var_cf`, `pgquant_es_cf`).
 - Extreme value theory (EVT) tail VaR and ES using peaks over threshold and a generalized Pareto fit (`pgquant_evt_tail`).
 - Gaussian VaR and ES of a portfolio from its weights and a covariance matrix (`pgquant_portfolio_var_es`).
-- Rolling VaR and ES over a window (`pgquant_rolling_var_es`) and backtesting for VaR (`pgquant_var_backtest`) and ES (`pgquant_es_backtest`).
+- Rolling VaR and ES over a window (`pgquant_rolling_var_es`), rolling Sharpe (`pgquant_rolling_sharpe`), and backtesting for VaR (`pgquant_var_backtest`) and ES (`pgquant_es_backtest`).
+- Historical ES split across the assets of a portfolio, with marginal and component contributions (`pgquant_es_decomposition`).
 - Drawdown and risk-adjusted ratios: `pgquant_max_drawdown`, `pgquant_drawdown_stats`, `pgquant_calmar`, `pgquant_sharpe`, `pgquant_sortino`, `pgquant_alpha`, `pgquant_beta`, `pgquant_tracking_error`, `pgquant_information_ratio`.
 - Growth-optimal position sizing from a return series (`pgquant_kelly_fraction`).
 - Jarque-Bera normality test with skewness, excess kurtosis and a chi-squared p-value (`pgquant_jarque_bera`).
