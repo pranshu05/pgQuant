@@ -136,7 +136,7 @@ The Gaussian VaR and ES of a portfolio, straight from its weights and a covarian
 Which position contributes how much to the portfolio's historical ES.
 
 - **Arguments:** `query`, returning `(symbol, date, simple_return)`; `weights`, one per symbol in alphabetical order, which don't have to sum to `1`; `confidence`, strictly between `0` and `1`.
-- **Returns:** `TABLE(asset_index INTEGER, weight DOUBLE PRECISION, marginal_es DOUBLE PRECISION, component_es DOUBLE PRECISION, pct_es DOUBLE PRECISION, portfolio_es DOUBLE PRECISION)`, one row per symbol. `asset_index` starts at `0`.
+- **Returns:** `TABLE(asset_index INTEGER, weight DOUBLE PRECISION, marginal_es DOUBLE PRECISION, component_es DOUBLE PRECISION, pct_es DOUBLE PRECISION, portfolio_es DOUBLE PRECISION)`, one row per symbol. `asset_index` starts at `1`.
 - **Tail:** with `T` dates, the `k = max(1, round((1 - confidence) * T))` dates with the lowest portfolio return, the same count as `pgquant_es_historical`. Of two equal portfolio returns, the earlier date is taken first.
 - **Columns:** `marginal_es` is minus the asset's mean return on those dates, `component_es = weight * marginal_es`, and `pct_es = component_es / portfolio_es` (`NULL` when `portfolio_es` is zero). A hedge can have a negative component.
 - **Euler identity:** the `component_es` values sum to `portfolio_es`.
