@@ -1,5 +1,6 @@
 use crate::risk::ratios::compute_sharpe;
 use crate::spi_helpers::fetch_timeseries;
+use crate::volatility::rolling::RollingVolatility;
 use pgrx::prelude::*;
 
 type RollingSharpeRow = (String, pgrx::datum::Date, f64);
@@ -24,7 +25,9 @@ fn validate_rolling_sharpe_inputs(
     Ok(())
 }
 
-/// Computes rolling Sharpe ratios using the scalar Sharpe implementation.
+/// Computes rolling Sharpe ratios in O(T) time.
+/// Small windows use the scalar implementation; larger windows use
+/// incremental centered moments with O(window) working storage.
 /// Each result corresponds to a complete window ending at its last observation.
 pub fn compute_rolling_sharpe_series(
     values: &[f64],
@@ -38,10 +41,36 @@ pub fn compute_rolling_sharpe_series(
         return Err("Returns array cannot contain NaN or infinite values");
     }
 
-    values
-        .windows(window)
-        .map(|slice| compute_sharpe(slice, risk_free, periods_per_year))
-        .collect()
+    if values.len() < window {
+        return Ok(Vec::new());
+    }
+
+    // Preserve scalar rounding for small windows while keeping
+    // the total computation O(T) for a fixed cutoff.
+    const SCALAR_WINDOW_LIMIT: usize = 32;
+
+    if window <= SCALAR_WINDOW_LIMIT {
+        return values
+            .windows(window)
+            .map(|slice| compute_sharpe(slice, risk_free, periods_per_year))
+            .collect();
+    }
+
+    let mut rolling = RollingVolatility::new(window);
+    let mut results = Vec::with_capacity(values.len() - window + 1);
+    let annualization = (periods_per_year as f64).sqrt();
+
+    for &value in values {
+        if let Some(stddev) = rolling.push(value) {
+            if stddev <= 0.0 {
+                return Err("Sharpe ratio is undefined: the returns have zero standard deviation");
+            }
+
+            results.push((rolling.mean() - risk_free) / stddev * annualization);
+        }
+    }
+
+    Ok(results)
 }
 
 fn push_symbol_rows(
@@ -68,8 +97,9 @@ fn push_symbol_rows(
 /// Computes rolling annualized Sharpe ratios from a query returning
 /// (symbol, date, return).
 ///
-/// Each result exactly matches the scalar Sharpe ratio applied to the
-/// corresponding window. Windows end at the output date, inclusive.
+/// Each result uses the scalar Sharpe definition. Larger windows may
+/// differ due to floating-point rounding.
+/// Windows end at the output date, inclusive.
 /// Symbols with fewer than `window` observations produce no rows.
 ///
 /// A window with zero standard deviation aborts the entire query,
@@ -156,6 +186,99 @@ pub fn pgquant_rolling_sharpe(
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    #[test]
+    fn test_rolling_sharpe_large_windows() {
+        let values: Vec<f64> = (0..2500)
+            .map(|i| 0.01 + (i as f64 * 0.13).sin() * 0.02)
+            .collect();
+
+        for window in [33, 50, 250, 500, 1000] {
+            let actual = compute_rolling_sharpe_series(&values, window, 0.001, 252).unwrap();
+
+            assert_eq!(actual.len(), values.len() - window + 1);
+
+            for (i, slice) in values.windows(window).enumerate() {
+                let expected = compute_sharpe(slice, 0.001, 252).unwrap();
+
+                assert!(
+                    (actual[i] - expected).abs() <= 1e-12 * expected.abs().max(1.0),
+                    "window={}, index={}, actual={}, expected={}",
+                    window,
+                    i,
+                    actual[i],
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_rolling_sharpe_large_constant_window() {
+        let mut values = vec![0.01; 250];
+        values.insert(0, 0.02);
+
+        assert_eq!(
+            compute_rolling_sharpe_series(&values, 250, 0.0, 252).unwrap_err(),
+            "Sharpe ratio is undefined: the returns have zero standard deviation"
+        );
+    }
+
+    #[test]
+    fn test_rolling_sharpe_large_nonfinite_returns() {
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut values = vec![0.01; 500];
+            values[300] = invalid;
+
+            assert_eq!(
+                compute_rolling_sharpe_series(&values, 250, 0.0, 252).unwrap_err(),
+                "Returns array cannot contain NaN or infinite values"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_rolling_sharpe_performance() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        for n in [2500, 10000, 50000] {
+            let values: Vec<f64> = (0..n)
+                .map(|i| 0.01 + (i as f64 * 0.13).sin() * 0.02)
+                .collect();
+
+            for window in [250, 1000] {
+                let start = Instant::now();
+
+                let scalar: Vec<f64> = values
+                    .windows(window)
+                    .map(|slice| compute_sharpe(slice, 0.001, 252).unwrap())
+                    .collect();
+
+                black_box(&scalar);
+                let scalar_time = start.elapsed();
+
+                let start = Instant::now();
+
+                let rolling = compute_rolling_sharpe_series(&values, window, 0.001, 252).unwrap();
+
+                black_box(&rolling);
+                let rolling_time = start.elapsed();
+
+                assert_eq!(scalar.len(), rolling.len());
+
+                println!(
+                    "T={}, window={}: scalar={:?}, rolling={:?}, speedup={:.2}x",
+                    n,
+                    window,
+                    scalar_time,
+                    rolling_time,
+                    scalar_time.as_secs_f64() / rolling_time.as_secs_f64()
+                );
+            }
+        }
+    }
 
     #[test]
     fn test_rolling_sharpe_exact_scalar_equality() {

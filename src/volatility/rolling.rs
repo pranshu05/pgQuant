@@ -96,7 +96,7 @@ impl MomentStack {
 ///
 /// Each observation is pushed, transferred at most once, and removed.
 /// Consequently, a complete series takes O(T) time and O(window) storage.
-struct RollingVolatility {
+pub(crate) struct RollingVolatility {
     window: usize,
     inverse_window: f64,
     inverse_dof: f64,
@@ -105,7 +105,7 @@ struct RollingVolatility {
 }
 
 impl RollingVolatility {
-    fn new(window: usize) -> Self {
+    pub(crate) fn new(window: usize) -> Self {
         Self {
             window,
             inverse_window: 1.0 / window as f64,
@@ -136,7 +136,7 @@ impl RollingVolatility {
         self.front.pop();
     }
 
-    fn push(&mut self, value: f64) -> Option<f64> {
+    pub(crate) fn push(&mut self, value: f64) -> Option<f64> {
         let len = self.len();
 
         if len == self.window {
@@ -149,6 +149,23 @@ impl RollingVolatility {
             Some(self.std_dev())
         } else {
             None
+        }
+    }
+
+    /// Mean of the observations currently in the rolling window.
+    pub(crate) fn mean(&self) -> f64 {
+        match (self.front.entries.last(), self.back.entries.last()) {
+            (Some(front), Some(back)) => {
+                let front_origin = self.front.entries[0].value;
+                let back_origin = self.back.entries[0].value;
+                let delta = (back_origin - front_origin) + (back.mean_offset - front.mean_offset);
+                let weight = self.back.len() as f64 / self.len() as f64;
+
+                front_origin + (front.mean_offset + delta * weight)
+            }
+            (Some(front), None) => self.front.entries[0].value + front.mean_offset,
+            (None, Some(back)) => self.back.entries[0].value + back.mean_offset,
+            (None, None) => 0.0,
         }
     }
 
