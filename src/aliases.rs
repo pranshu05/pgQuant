@@ -236,6 +236,30 @@ pub fn pgq_jarque_bera(
     crate::risk::statistics::pgquant_jarque_bera(returns)
 }
 
+/// `pgq_` alias for [`crate::risk::stationarity::pgquant_adf_test`].
+#[allow(clippy::type_complexity)]
+#[pg_extern]
+pub fn pgq_adf_test(
+    series: Vec<f64>,
+    lags: default!(i32, 0),
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(statistic, f64),
+            name!(lags, i32),
+            name!(n_obs, i32),
+            name!(critical_1pct, f64),
+            name!(critical_5pct, f64),
+            name!(critical_10pct, f64),
+            name!(stationary_5pct, bool),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::risk::stationarity::pgquant_adf_test(series, lags)
+}
+
 /// `pgq_` alias for [`crate::risk::evt::pgquant_evt_tail`].
 #[allow(clippy::type_complexity)]
 #[pg_extern]
