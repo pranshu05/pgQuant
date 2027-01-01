@@ -113,48 +113,12 @@ pub fn pgquant_bootstrap_curve(
 #[cfg(feature = "pg_test")]
 #[pg_schema]
 mod tests {
-    use pgrx::prelude::*;
-    #[pg_test]
-    fn test_bootstrap_curve_sql() {
-        for function in ["pgquant_bootstrap_curve", "pgq_bootstrap_curve"] {
-            let query = format!(
-                "SELECT count(*) FROM {function}(
-                    ARRAY[0.5,1,1.5], ARRAY[0.02,0.04,0.06], ARRAY[101,104,109])
-                 WHERE abs(zero_rate)<1e-12 AND abs(discount_factor-1)<1e-12"
-            );
-            assert_eq!(Spi::get_one::<i64>(&query).unwrap(), Some(3));
-        }
-    }
-}
-
-#[cfg(test)]
-mod unit_tests {
     use super::bootstrap;
     use crate::fixed_income::bond::pgquant_bond_price;
+    use pgrx::prelude::*;
 
-    #[test]
-    fn bootstrap_curve_flat_sparse_quotes() {
-        let times = [1.0, 1.5, 4.0, 10.0];
-        let coupons = [0.03, 0.0, 0.045, 0.06];
-        for zero in [-0.01_f64, 0.0, 0.04] {
-            let prices: Vec<_> = times
-                .iter()
-                .zip(coupons)
-                .map(|(&t, c)| {
-                    let cashflows =
-                        (1..=(t * 4.0) as i32).map(|k| 25.0 * c * (-zero * k as f64 / 4.0).exp());
-                    cashflows.sum::<f64>() + 100.0 * (-zero * t).exp()
-                })
-                .collect();
-            for (t, z, d) in bootstrap(&times, &coupons, &prices, 4).unwrap() {
-                assert!((z - zero).abs() < 1e-10);
-                assert!((d - (-zero * t).exp()).abs() < 1e-10);
-            }
-        }
-    }
-
-    #[test]
-    fn bootstrap_curve_reprices_bond_quotes() {
+    #[pg_test]
+    fn test_bootstrap_curve_reprices_bond_quotes() {
         let times = [0.5, 2.0, 3.0, 5.0];
         let coupons = [0.02, 0.035, 0.04, 0.05];
         let yields = [0.03, 0.045, 0.042, 0.055];
@@ -177,6 +141,44 @@ mod unit_tests {
             let price =
                 100.0 * discounts[end] + 50.0 * coupons[i] * discounts[1..].iter().sum::<f64>();
             assert!((price - prices[i]).abs() < 1e-10);
+        }
+    }
+
+    #[pg_test]
+    fn test_bootstrap_curve_sql() {
+        for function in ["pgquant_bootstrap_curve", "pgq_bootstrap_curve"] {
+            let query = format!(
+                "SELECT count(*) FROM {function}(
+                    ARRAY[0.5,1,1.5], ARRAY[0.02,0.04,0.06], ARRAY[101,104,109])
+                 WHERE abs(zero_rate)<1e-12 AND abs(discount_factor-1)<1e-12"
+            );
+            assert_eq!(Spi::get_one::<i64>(&query).unwrap(), Some(3));
+        }
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::bootstrap;
+
+    #[test]
+    fn bootstrap_curve_flat_sparse_quotes() {
+        let times = [1.0, 1.5, 4.0, 10.0];
+        let coupons = [0.03, 0.0, 0.045, 0.06];
+        for zero in [-0.01_f64, 0.0, 0.04] {
+            let prices: Vec<_> = times
+                .iter()
+                .zip(coupons)
+                .map(|(&t, c)| {
+                    let cashflows =
+                        (1..=(t * 4.0) as i32).map(|k| 25.0 * c * (-zero * k as f64 / 4.0).exp());
+                    cashflows.sum::<f64>() + 100.0 * (-zero * t).exp()
+                })
+                .collect();
+            for (t, z, d) in bootstrap(&times, &coupons, &prices, 4).unwrap() {
+                assert!((z - zero).abs() < 1e-10);
+                assert!((d - (-zero * t).exp()).abs() < 1e-10);
+            }
         }
     }
 
