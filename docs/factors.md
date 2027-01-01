@@ -143,12 +143,18 @@ The same fit, reported as fit quality instead of coefficients.
 
 ### pgquant_factor_regression_hac
 
-Accepts asset_returns, factor_returns, n_factors and max_lag.
+Accepts asset_returns, factor_returns, n_factors and max_lag, with an optional fifth argument, dates DATE[].
 
 Returns OLS estimates with Newey-West HAC standard errors
 using Bartlett kernel weights.
 
-- Supply observations in chronological order.
+- The four-argument form preserves positional behavior and assumes chronological order.
+- Unordered observations can produce plausible but incorrect HAC standard errors when max_lag > 0.
+- The five-argument overload sorts observations by ascending date before fitting.
+- Each date corresponds to one asset return and one complete factor row.
+- Duplicate dates, NULL date elements and mismatched date array lengths are rejected.
+- Each invocation operates on a single observation series.
+- For positional inputs, use consistent ORDER BY date ordering.
 - Maximum lag must be between zero and T - 1.
 - Finite-sample correction: T / (T - K - 1).
 - Lag zero corresponds to HC1 standard errors.
