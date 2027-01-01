@@ -62,6 +62,15 @@ The five first-order sensitivities, as raw partial derivatives rather than per-1
 
 Two cases return `NULL` instead of a number, because the Greek is genuinely undefined there: at expiry (`time = 0`) every Greek is `NULL`; with `volatility = 0` and time left, `gamma` and `vega` are `NULL` while `delta`, `theta` and `rho` take their deterministic limits.
 
+The Greeks use total volatility (`volatility * sqrt(time)`) and forward
+log-moneyness, consistent with the Black-Scholes price calculation. This
+avoids incorrectly taking the infinite-volatility limit when the square of
+annualized volatility overflows but total volatility remains finite.
+Scaled arithmetic also reduces avoidable intermediate overflow and underflow
+in the sensitivities. Extreme inputs can still produce an overflow error;
+theta may return negative infinity when its magnitude exceeds the range of
+`DOUBLE PRECISION`.
+
 ## Implied volatility
 
 Given a price someone else is quoting, implied volatility inverts the pricing formula to recover the volatility that price implies. The Black-Scholes price is strictly increasing in volatility, so the answer is unique when it exists.

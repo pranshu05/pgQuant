@@ -16,12 +16,7 @@ pub mod black_scholes;
 pub mod greeks;
 pub mod implied_volatility;
 
-use statrs::distribution::{Continuous, ContinuousCDF, Normal};
-
-/// Standard normal CDF Φ(x).
-pub(crate) fn norm_cdf(x: f64) -> f64 {
-    Normal::standard().cdf(x)
-}
+use statrs::distribution::{Continuous, Normal};
 
 /// Standard normal PDF φ(x).
 pub(crate) fn norm_pdf(x: f64) -> f64 {
