@@ -142,7 +142,7 @@ pub fn pgquant_es_decomposition(
         .into_iter()
         .zip(weights)
         .enumerate()
-        .map(|(i, (c, weight))| (i as i32, weight, c.marginal, c.component, c.share, es))
+        .map(|(i, (c, weight))| ((i + 1) as i32, weight, c.marginal, c.component, c.share, es))
         .collect();
 
     Ok(TableIterator::new(rows))
@@ -282,6 +282,8 @@ mod tests {
         setup();
         let checked = Spi::get_one::<bool>(
             "SELECT count(*) = 2
+                    AND min(asset_index) = 1
+                    AND max(asset_index) = 2
                     AND bool_and(abs(portfolio_es - 0.027) < 1e-12)
                     AND abs(sum(component_es) - 0.027) < 1e-12
                     AND abs(sum(pct_es) - 1.0) < 1e-12
