@@ -1544,6 +1544,40 @@ pub fn pgq_ns_fit(
     crate::fixed_income::yield_curve::pgquant_ns_fit(maturities, yields)
 }
 
+#[pg_extern]
+pub fn pgq_nss_yield(
+    tau: f64,
+    beta0: f64,
+    beta1: f64,
+    beta2: f64,
+    beta3: f64,
+    lambda1: f64,
+    lambda2: f64,
+) -> f64 {
+    crate::fixed_income::yield_curve::pgquant_nss_yield(
+        tau, beta0, beta1, beta2, beta3, lambda1, lambda2,
+    )
+}
+
+#[pg_extern]
+pub fn pgq_nss_fit(
+    maturities: Vec<f64>,
+    yields: Vec<f64>,
+) -> TableIterator<
+    'static,
+    (
+        name!(beta0, f64),
+        name!(beta1, f64),
+        name!(beta2, f64),
+        name!(beta3, f64),
+        name!(lambda1, f64),
+        name!(lambda2, f64),
+        name!(rmse, f64),
+    ),
+> {
+    crate::fixed_income::yield_curve::pgquant_nss_fit(maturities, yields)
+}
+
 #[pg_extern(immutable, parallel_safe)]
 pub fn pgq_bootstrap_curve(
     maturities: Vec<f64>,
