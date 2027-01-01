@@ -110,6 +110,9 @@ fn sum_theta(terms: [(f64, f64); 3]) -> f64 {
 ///   `delta`, `theta` and `rho` take their deterministic step-function
 ///   limits, with ITM meaning `S·e^-qT > K·e^-rT` for a call and the mirror
 ///   for a put.
+/// - `theta` overflow is intentionally asymmetric: a negative overflow
+///   saturates to `-∞`, while a positive overflow returns an error instead
+///   of returning `+∞`.
 ///
 /// Inputs follow the [`validate_bs_inputs`] conventions.
 pub fn compute_bs_greeks(
@@ -300,7 +303,9 @@ pub fn compute_bs_greeks(
 /// delta per $1 spot, gamma per $1², vega per 1.0 vol, rho per 1.0 rate.
 /// theta uses the time-decay convention (`theta = -∂price/∂T`, per year).
 /// Divide vega/rho by 100 for per-1% sensitivity and theta by 365 for a
-/// daily value.
+/// daily value. Theta overflow is asymmetric: negative infinity is returned
+/// when its magnitude exceeds the double range, while positive infinity
+/// raises an overflow error.
 #[allow(clippy::type_complexity)]
 #[pg_extern]
 pub fn pgquant_bs_greeks(
@@ -511,6 +516,43 @@ mod unit_tests {
 
         let expected = -1.77141606889134e-31;
         assert!((g.delta.unwrap() / expected - 1.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_greeks_deep_tail_does_not_collapse_to_zero() {
+        // d1 = -12: the normal CDF is about 1.78e-33, well within the
+        // representable range, so the call's deep-tail Greeks must stay nonzero.
+        let strike = 100.0 * 2.42_f64.exp();
+        let g = compute_bs_greeks(100.0, strike, 1.0, 0.0, 0.2, true, 0.0).unwrap();
+
+        for (name, actual, expected) in [
+            ("delta", g.delta.unwrap(), 1.7764821120777016e-33),
+            ("gamma", g.gamma.unwrap(), 1.0731918678315303e-33),
+            ("vega", g.vega.unwrap(), 2.1463837356630605e-30),
+            ("theta", g.theta.unwrap(), -2.1463837356630604e-31),
+            ("rho", g.rho.unwrap(), 1.7477412476211904e-31),
+        ] {
+            assert!(actual != 0.0, "{name} collapsed to zero");
+            assert!(
+                (actual / expected - 1.0).abs() < 1e-10,
+                "{name}: expected {expected:e}, got {actual:e}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_greeks_theta_overflow_asymmetry() {
+        // Positive theta overflow is rejected while the mirror-image put
+        // saturates to negative infinity and returns its other Greeks.
+        let err = compute_bs_greeks(100.0, 100.0, 1e-310, 0.0, 1e153, true, 1e308).unwrap_err();
+        assert_eq!(err, "Option price overflowed: inputs are too extreme");
+
+        let put = compute_bs_greeks(100.0, 100.0, 1e-310, 0.0, 1e153, false, 1e308).unwrap();
+        assert_eq!(put.theta, Some(f64::NEG_INFINITY));
+        assert!(put.delta.unwrap().is_finite());
+        assert!(put.gamma.unwrap().is_finite());
+        assert!(put.vega.unwrap().is_finite());
+        assert!(put.rho.unwrap().is_finite());
     }
 
     #[test]
