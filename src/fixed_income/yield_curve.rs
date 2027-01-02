@@ -560,6 +560,166 @@ pub fn pgquant_nss_fit(
     TableIterator::once((beta0, beta1, beta2, beta3, lambda1, lambda2, rmse))
 }
 
+/// One-sided derivative at an endpoint of a monotone cubic interpolant.
+fn pchip_endpoint(h0: f64, h1: f64, d0: f64, d1: f64) -> f64 {
+    if d0 == 0.0 {
+        return 0.0;
+    }
+    // Normalize widths before computing the weight, avoiding overflow in h0+h1.
+    let scale = h0.max(h1);
+    let w = (h0 / scale) / (h0 / scale + h1 / scale);
+    let derivative = d0 + w * (d0 - d1);
+    if derivative.signum() != d0.signum() {
+        0.0
+    } else if d0.signum() != d1.signum() && derivative.abs() > 3.0 * d0.abs() {
+        3.0 * d0
+    } else {
+        derivative
+    }
+}
+
+/// Shape-preserving piecewise cubic Hermite (PCHIP) slopes. The weighted harmonic
+/// mean handles unequal tenors; zero slopes at sign changes or plateaus avoid
+/// overshoot. The one-sided endpoint slopes use the same shape constraint.
+fn pchip_slopes(nodes: &[(f64, f64)]) -> Result<Vec<f64>, String> {
+    let widths: Vec<_> = nodes.windows(2).map(|w| w[1].0 - w[0].0).collect();
+    let secants: Vec<_> = nodes
+        .windows(2)
+        .zip(&widths)
+        .map(|(w, h)| (w[1].1 - w[0].1) / h)
+        .collect();
+    if secants.iter().any(|d| !d.is_finite()) {
+        return Err("rates and maturities produce non-finite cubic slopes".into());
+    }
+    let n = nodes.len();
+    let mut slopes = vec![0.0; n];
+    slopes[0] = pchip_endpoint(widths[0], widths[1], secants[0], secants[1]);
+    slopes[n - 1] = pchip_endpoint(widths[n - 2], widths[n - 3], secants[n - 2], secants[n - 3]);
+    for i in 1..n - 1 {
+        let (left, right) = (secants[i - 1], secants[i]);
+        if left == 0.0 || right == 0.0 || left.signum() != right.signum() {
+            continue;
+        }
+        let (h_left, h_right) = (widths[i - 1], widths[i]);
+        let scale = h_left.max(h_right);
+        let (h_left, h_right) = (h_left / scale, h_right / scale);
+        let w1 = (2.0 * h_right + h_left) / (3.0 * (h_left + h_right));
+        let w2 = 1.0 - w1;
+        // Scale by the smaller slope to avoid overflowing reciprocal slopes.
+        let min = left.abs().min(right.abs());
+        slopes[i] = left.signum() * (min / (w1 * (min / left.abs()) + w2 * (min / right.abs())));
+    }
+    if slopes.iter().any(|s| !s.is_finite()) {
+        return Err("rates and maturities produce non-finite cubic slopes".into());
+    }
+    Ok(slopes)
+}
+
+fn lerp_rate(left: f64, right: f64, fraction: f64) -> f64 {
+    (1.0 - fraction) * left + fraction * right
+}
+
+fn curve_interp_value(
+    maturities: &[f64],
+    rates: &[f64],
+    targets: &[f64],
+    method: &str,
+) -> Result<Vec<(f64, f64)>, String> {
+    if maturities.len() != rates.len() {
+        return Err("maturities and rates must have the same length".into());
+    }
+    if maturities.len() < 2 {
+        return Err("maturities and rates must have at least two points".into());
+    }
+    if maturities.iter().any(|t| !t.is_finite() || *t < 0.0) {
+        return Err("maturities must be finite and non-negative".into());
+    }
+    if rates.iter().any(|r| !r.is_finite()) {
+        return Err("rates must be finite".into());
+    }
+    if targets.iter().any(|t| !t.is_finite() || *t < 0.0) {
+        return Err("targets must be finite and non-negative".into());
+    }
+    if !matches!(method, "linear" | "monotone_cubic") {
+        return Err("method must be 'linear' or 'monotone_cubic'".into());
+    }
+
+    // Sort pairs, not maturities alone, so each yield stays with its tenor.
+    let mut nodes: Vec<_> = maturities
+        .iter()
+        .copied()
+        .zip(rates.iter().copied())
+        .collect();
+    nodes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if nodes.windows(2).any(|w| w[0].0 == w[1].0) {
+        return Err("maturities must be distinct".into());
+    }
+
+    // Two points have no interior slope: both methods are then the same line.
+    let slopes = if method == "monotone_cubic" && nodes.len() > 2 {
+        Some(pchip_slopes(&nodes)?)
+    } else {
+        None
+    };
+    let last = nodes.len() - 1;
+
+    targets
+        .iter()
+        .copied()
+        .map(|target| {
+            // Flat extrapolation and exact node reproduction (without rounding).
+            if target <= nodes[0].0 {
+                return Ok((target, nodes[0].1));
+            }
+            if target >= nodes[last].0 {
+                return Ok((target, nodes[last].1));
+            }
+            let right = nodes.partition_point(|&(t, _)| t < target);
+            let left = right - 1;
+            let (x0, y0) = nodes[left];
+            let (x1, y1) = nodes[right];
+            if target == x1 {
+                return Ok((target, y1));
+            }
+
+            let h = x1 - x0;
+            let t = (target - x0) / h;
+            let rate = if let Some(m) = &slopes {
+                // A Hermite segment in its cubic Bézier form. De Casteljau evaluation
+                // is stable and has the same endpoint derivatives as PCHIP.
+                let control0 = y0 + (h / 3.0) * m[left];
+                let control1 = y1 - (h / 3.0) * m[right];
+                let a = lerp_rate(y0, control0, t);
+                let b = lerp_rate(control0, control1, t);
+                let c = lerp_rate(control1, y1, t);
+                lerp_rate(lerp_rate(a, b, t), lerp_rate(b, c, t), t)
+            } else {
+                lerp_rate(y0, y1, t)
+            };
+            if !rate.is_finite() {
+                return Err("rates and maturities produce a non-finite interpolated rate".into());
+            }
+            Ok((target, rate))
+        })
+        .collect()
+}
+
+/// Interpolate observed rates at arbitrary tenors, preserving the target order.
+/// Maturities are in years and rates are decimals. Outside the nodes, hold the
+/// end rate flat; choose linear or shape-preserving monotone cubic interpolation.
+#[pg_extern(immutable, parallel_safe)]
+pub fn pgquant_curve_interp(
+    maturities: Vec<f64>,
+    rates: Vec<f64>,
+    targets: Vec<f64>,
+    method: default!(&str, "'linear'"),
+) -> TableIterator<'static, (name!(target, f64), name!(rate, f64))> {
+    TableIterator::new(
+        curve_interp_value(&maturities, &rates, &targets, method)
+            .unwrap_or_else(|message| error!("{message}")),
+    )
+}
+
 #[cfg(test)]
 mod unit_tests {
     use super::*;
@@ -736,6 +896,112 @@ mod unit_tests {
         assert!(nss_yield_value(1.0, 0.04, 0.01, -0.02, 0.01, 1.5, -8.0).is_err());
         assert!(nss_yield_value(1.0, 0.04, 0.01, -0.02, f64::NAN, 1.5, 8.0).is_err());
     }
+
+    #[test]
+    fn curve_interp_exact_nodes_midpoints_and_order() {
+        let maturities = [5.0, 1.0, 2.0];
+        let rates = [0.04, 0.02, 0.03];
+        let targets = [2.0, 0.5, 1.5, 5.0, 3.5, 1.0, 20.0, 2.0];
+        let expected = [0.03, 0.02, 0.025, 0.04, 0.035, 0.02, 0.04, 0.03];
+        let rows = curve_interp_value(&maturities, &rates, &targets, "linear").unwrap();
+        for ((target, actual), (expected_target, expected_rate)) in
+            rows.into_iter().zip(targets.into_iter().zip(expected))
+        {
+            assert_eq!(target, expected_target);
+            assert_close(actual, expected_rate, 1e-12);
+        }
+        for method in ["linear", "monotone_cubic"] {
+            let exact =
+                curve_interp_value(&maturities, &rates, &[2.0, 5.0, 1.0, 0.0, 100.0], method)
+                    .unwrap();
+            assert_eq!(
+                exact,
+                vec![
+                    (2.0, 0.03),
+                    (5.0, 0.04),
+                    (1.0, 0.02),
+                    (0.0, 0.02),
+                    (100.0, 0.04)
+                ]
+            );
+            let pair = curve_interp_value(&[1.0, 3.0], &[-0.01, 0.01], &[2.0], method).unwrap();
+            assert_eq!(pair, vec![(2.0, 0.0)]);
+            assert!(curve_interp_value(&maturities, &rates, &[], method)
+                .unwrap()
+                .is_empty());
+        }
+    }
+
+    #[test]
+    fn curve_interp_monotone_cubic_preserves_shape() {
+        let maturities = [0.25, 1.0, 2.0, 5.0, 30.0];
+        let targets: Vec<_> = (0..=4000).map(|i| 30.0 * i as f64 / 4000.0).collect();
+        for (rates, rising) in [
+            ([0.01, 0.01, 0.018, 0.022, 0.04], true),
+            ([0.04, 0.022, 0.018, 0.018, -0.01], false),
+        ] {
+            let rows = curve_interp_value(&maturities, &rates, &targets, "monotone_cubic").unwrap();
+            assert!(rows.windows(2).all(|w| if rising {
+                w[0].1 <= w[1].1 + 1e-12
+            } else {
+                w[0].1 >= w[1].1 - 1e-12
+            }));
+        }
+        // A non-monotone curve still must not overshoot inside any segment.
+        let rates = [0.02, 0.05, 0.01, 0.01, 0.04];
+        let rows = curve_interp_value(&maturities, &rates, &targets, "monotone_cubic").unwrap();
+        for (t, rate) in rows {
+            let right = maturities
+                .partition_point(|&x| x < t)
+                .clamp(1, maturities.len() - 1);
+            let a = rates[right - 1];
+            let b = rates[right];
+            assert!(rate >= a.min(b) - 1e-12 && rate <= a.max(b) + 1e-12);
+        }
+        // Independent PCHIP benchmark for an uneven grid, computed from Hermite
+        // slopes [7/6, 9/13, 1/6] at nodes [0, 1, 3], values [0, 1, 2].
+        let rows = curve_interp_value(
+            &[0.0, 1.0, 3.0],
+            &[0.0, 1.0, 2.0],
+            &[0.5, 2.0],
+            "monotone_cubic",
+        )
+        .unwrap();
+        assert_close(rows[0].1, 0.5 + (7.0 / 6.0 - 9.0 / 13.0) / 8.0, 1e-12);
+        assert_close(rows[1].1, 1.5 + (9.0 / 13.0 - 1.0 / 6.0) / 4.0, 1e-12);
+    }
+
+    #[test]
+    fn curve_interp_rejects_invalid_inputs() {
+        let valid_t = [1.0, 2.0];
+        let valid_rates = [0.02, 0.03];
+        let target = [1.5];
+        let err = |m: &[f64], r: &[f64], t: &[f64], method| {
+            curve_interp_value(m, r, t, method).unwrap_err()
+        };
+        assert!(err(&valid_t, &valid_rates[..1], &target, "linear").contains("length"));
+        assert!(err(&valid_t[..1], &valid_rates[..1], &target, "linear").contains("two points"));
+        for invalid in [[-1.0, 2.0], [f64::NAN, 2.0], [1.0, f64::INFINITY]] {
+            assert!(err(&invalid, &valid_rates, &target, "linear").contains("maturities"));
+        }
+        for invalid in [[1.0, 1.0], [-0.0, 0.0]] {
+            assert!(err(&invalid, &valid_rates, &target, "linear").contains("distinct"));
+        }
+        for invalid in [[f64::NAN, 0.03], [0.02, f64::INFINITY]] {
+            assert!(err(&valid_t, &invalid, &target, "linear").contains("rates"));
+        }
+        for invalid in [-1.0, f64::NAN, f64::INFINITY] {
+            assert!(err(&valid_t, &valid_rates, &[invalid], "linear").contains("targets"));
+        }
+        assert!(err(&valid_t, &valid_rates, &target, "spline").contains("monotone_cubic"));
+        assert!(err(
+            &[1.0, 2.0, 3.0],
+            &[-f64::MAX, f64::MAX, 0.0],
+            &target,
+            "monotone_cubic",
+        )
+        .contains("non-finite cubic slopes"));
+    }
 }
 
 #[cfg(feature = "pg_test")]
@@ -806,5 +1072,88 @@ mod tests {
             nss_rmse < 1e-8,
             "expected near-zero NSS rmse, got {nss_rmse}"
         );
+    }
+
+    #[pg_test]
+    fn test_curve_interp_sql_and_alias() {
+        for function in ["pgquant_curve_interp", "pgq_curve_interp"] {
+            let args = "ARRAY[5,1,2], ARRAY[0.04,0.02,0.03], ARRAY[3.5,2,0,20]";
+            let query = format!(
+                "SELECT array_agg(rate ORDER BY ord) FROM {function}({args}) WITH ORDINALITY AS x(target, rate, ord)"
+            );
+            let rates = Spi::get_one::<Vec<f64>>(&query).unwrap().unwrap();
+            assert_eq!(rates.len(), 4);
+            for (actual, expected) in rates.into_iter().zip([0.035, 0.03, 0.02, 0.04]) {
+                assert_close(actual, expected, 1e-12);
+            }
+            let query = format!(
+                "SELECT array_agg(target ORDER BY ord) FROM {function}({args}, 'monotone_cubic') WITH ORDINALITY AS x(target, rate, ord)"
+            );
+            assert_eq!(
+                Spi::get_one::<Vec<f64>>(&query).unwrap(),
+                Some(vec![3.5, 2.0, 0.0, 20.0])
+            );
+            let query = format!(
+                "SELECT count(*) FROM {function}(ARRAY[1,2,5], ARRAY[0.02,0.03,0.04], ARRAY[5,1,2], 'monotone_cubic') WHERE (target = 1 AND rate = 0.02::float8) OR (target = 2 AND rate = 0.03::float8) OR (target = 5 AND rate = 0.04::float8)"
+            );
+            assert_eq!(Spi::get_one::<i64>(&query).unwrap(), Some(3));
+        }
+    }
+
+    #[pg_test(error = "maturities and rates must have the same length")]
+    fn test_curve_interp_sql_mismatched_lengths() {
+        Spi::run("SELECT * FROM pgquant_curve_interp(ARRAY[1,2], ARRAY[0.02], ARRAY[1.5])")
+            .unwrap();
+    }
+
+    #[pg_test(error = "maturities and rates must have at least two points")]
+    fn test_curve_interp_sql_too_few_points() {
+        Spi::run("SELECT * FROM pgquant_curve_interp(ARRAY[1], ARRAY[0.02], ARRAY[1.5])").unwrap();
+    }
+
+    #[pg_test(error = "maturities must be finite and non-negative")]
+    fn test_curve_interp_sql_negative_maturity() {
+        Spi::run("SELECT * FROM pgquant_curve_interp(ARRAY[-1,2], ARRAY[0.02,0.03], ARRAY[1.5])")
+            .unwrap();
+    }
+
+    #[pg_test(error = "maturities must be finite and non-negative")]
+    fn test_curve_interp_sql_nonfinite_maturity() {
+        Spi::run("SELECT * FROM pgquant_curve_interp(ARRAY[1.0,'Infinity'::float8], ARRAY[0.02,0.03], ARRAY[1.5])").unwrap();
+    }
+
+    #[pg_test(error = "rates must be finite")]
+    fn test_curve_interp_sql_nonfinite_rate() {
+        Spi::run(
+            "SELECT * FROM pgquant_curve_interp(ARRAY[1,2], ARRAY[0.02,'NaN'::float8], ARRAY[1.5])",
+        )
+        .unwrap();
+    }
+
+    #[pg_test(error = "targets must be finite and non-negative")]
+    fn test_curve_interp_sql_negative_target() {
+        Spi::run("SELECT * FROM pgquant_curve_interp(ARRAY[1,2], ARRAY[0.02,0.03], ARRAY[-1.5])")
+            .unwrap();
+    }
+
+    #[pg_test(error = "targets must be finite and non-negative")]
+    fn test_curve_interp_sql_nonfinite_target() {
+        Spi::run("SELECT * FROM pgquant_curve_interp(ARRAY[1,2], ARRAY[0.02,0.03], ARRAY['Infinity'::float8])").unwrap();
+    }
+
+    #[pg_test(error = "maturities must be distinct")]
+    fn test_curve_interp_sql_duplicate_maturity() {
+        Spi::run("SELECT * FROM pgquant_curve_interp(ARRAY[1,1], ARRAY[0.02,0.03], ARRAY[1.5])")
+            .unwrap();
+    }
+
+    #[pg_test(error = "rates and maturities produce non-finite cubic slopes")]
+    fn test_curve_interp_sql_nonfinite_cubic_slope() {
+        Spi::run("SELECT * FROM pgquant_curve_interp(ARRAY[1,2,3], ARRAY[-1.7e308::float8,1.7e308::float8,0], ARRAY[1.5], 'monotone_cubic')").unwrap();
+    }
+
+    #[pg_test(error = "method must be 'linear' or 'monotone_cubic'")]
+    fn test_curve_interp_sql_unknown_method() {
+        Spi::run("SELECT * FROM pgquant_curve_interp(ARRAY[1,2], ARRAY[0.02,0.03], ARRAY[1.5], 'spline')").unwrap();
     }
 }

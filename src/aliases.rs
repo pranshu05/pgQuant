@@ -1643,6 +1643,16 @@ pub fn pgq_nss_fit(
 }
 
 #[pg_extern(immutable, parallel_safe)]
+pub fn pgq_curve_interp(
+    maturities: Vec<f64>,
+    rates: Vec<f64>,
+    targets: Vec<f64>,
+    method: default!(&str, "'linear'"),
+) -> TableIterator<'static, (name!(target, f64), name!(rate, f64))> {
+    crate::fixed_income::yield_curve::pgquant_curve_interp(maturities, rates, targets, method)
+}
+
+#[pg_extern(immutable, parallel_safe)]
 pub fn pgq_bootstrap_curve(
     maturities: Vec<f64>,
     coupons: Vec<f64>,

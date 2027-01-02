@@ -188,3 +188,46 @@ dates is the geometric mean of their factors. When a coupon falls between
 the previous quote and the new maturity, the solver uses bisection to
 find the new discount factor that prices all those payments together.
 Quotes that imply a nonpositive discount factor raise an error.
+
+
+## Interpolate observed yield curve nodes
+
+`pgquant_curve_interp(maturities, rates, targets, method DEFAULT 'linear')`
+returns one row per target tenor (columns `target` and `rate`) in the input
+target order. Its short name is `pgq_curve_interp`.
+
+Use two or more maturity/rate pairs, with maturities measured in years and
+rates expressed as decimals (0.04 means 4%). Unsorted nodes are sorted as
+pairs before interpolation. Inputs must be finite; maturities and targets
+must be non-negative, node maturities must be distinct, and the maturity
+and rate arrays must have equal lengths. Negative finite rates are allowed.
+Targets can be repeated or unsorted; an empty target array yields no rows.
+
+- `linear` is the default and interpolates along a straight line between nodes.
+- `monotone_cubic` uses a shape-preserving piecewise cubic Hermite interpolant
+  (PCHIP) with weighted harmonic interior derivatives and shape-limited
+  endpoint derivatives. It avoids overshooting the node rates within each
+  interval, but does not itself guarantee arbitrage-free forward rates.
+  With two nodes it reduces to linear interpolation.
+
+Both methods reproduce nodes exactly and hold the nearest end rate flat
+outside the node range rather than extrapolating a slope. Unrepresentable
+non-finite cubic calculations raise an error.
+
+```sql
+SELECT * FROM pgquant_curve_interp(
+    ARRAY[1, 2, 5, 10, 30],
+    ARRAY[0.043, 0.041, 0.039, 0.040, 0.042],
+    ARRAY[3, 7, 20],
+    'monotone_cubic'
+);
+
+-- Linear example, including flat extrapolation and unsorted targets:
+SELECT * FROM pgq_curve_interp(
+    ARRAY[1, 2, 5], ARRAY[0.02, 0.03, 0.04], ARRAY[3.5, 0, 8]
+);
+-- target | rate
+-- 3.5    | 0.035
+-- 0      | 0.02
+-- 8      | 0.04
+```
