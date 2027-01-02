@@ -661,6 +661,38 @@ The ratios need at least two observations, and a positive `periods_per_year`. Ea
 
 `pgquant_var_backtest` needs two arrays of equal length, and returns `NULL` for the statistics that are undefined rather than raising an error, since "no exceptions at all" is a result rather than a mistake.
 
+
+## Rolling skewness and excess kurtosis
+
+### `pgquant_rolling_moments(query TEXT, window INTEGER DEFAULT 250)`
+
+Computes population skewness and excess kurtosis over complete
+rolling windows for each symbol.
+
+The query must return symbol, date and simple return.
+
+    SELECT *
+    FROM pgquant_rolling_moments(
+        'SELECT symbol, date, simple_return FROM daily_returns',
+        250
+    )
+    ORDER BY symbol, date;
+
+Returns symbol, date, skew and excess_kurtosis.
+
+- Skewness is m3 / m2^(3/2).
+- Excess kurtosis is m4 / m2^2 - 3.
+- Central moments use the population 1/n convention,
+  matching pgquant_jarque_bera without sample bias correction.
+- The minimum window size is four.
+- Only complete windows are returned.
+- Each output date is the final observation in its window.
+- Constant windows return NULL for both moments.
+- Duplicate symbol/date pairs and non-finite returns are rejected.
+- Computation takes O(T * window) time.
+
+Alias: `pgq_rolling_moments`.
+
 ## Jarque-Bera Normality Test
 
 `pgquant_jarque_bera(returns)` tests whether an iid return
