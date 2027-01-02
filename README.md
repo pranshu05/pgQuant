@@ -25,7 +25,7 @@ pgQuant is a PostgreSQL extension written in Rust with `pgrx` that brings quanti
 - Extreme value theory (EVT) tail VaR and ES using peaks over threshold and a generalized Pareto fit (`pgquant_evt_tail`).
 - Gaussian VaR and ES of a portfolio from its weights and a covariance matrix (`pgquant_portfolio_var_es`).
 - Seeded Monte Carlo portfolio VaR and ES with Student-t innovations (`pgquant_mc_portfolio_var_es`).
-- Rolling VaR and ES over a window (`pgquant_rolling_var_es`), rolling Sharpe (`pgquant_rolling_sharpe`), rolling benchmark correlation (`pgquant_rolling_corr`), and backtesting for VaR (`pgquant_var_backtest`) and ES (`pgquant_es_backtest`).
+- Rolling VaR and ES over a window (`pgquant_rolling_var_es`), rolling Sharpe (`pgquant_rolling_sharpe`), rolling benchmark correlation (`pgquant_rolling_corr`), rolling skewness and excess kurtosis (`pgquant_rolling_moments`), and backtesting for VaR (`pgquant_var_backtest`) and ES (`pgquant_es_backtest`).
 - Age-weighted historical VaR and ES, so recent observations count for more (`pgquant_var_es_age_weighted`).
 - Autocorrelation function with approximate confidence bands (`pgquant_autocorr`).
 - Ljung-Box test for autocorrelation in returns or in squared returns (`pgquant_ljung_box`).

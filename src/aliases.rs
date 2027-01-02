@@ -438,6 +438,27 @@ pub fn pgq_rolling_sharpe(
     crate::risk::rolling_ratios::pgquant_rolling_sharpe(query, window, risk_free, periods_per_year)
 }
 
+/// `pgq_` alias for [`crate::risk::rolling_ratios::pgquant_rolling_moments`].
+#[allow(clippy::type_complexity)]
+#[pg_extern]
+pub fn pgq_rolling_moments(
+    query: &str,
+    window: default!(i32, 250),
+) -> Result<
+    pgrx::iter::TableIterator<
+        'static,
+        (
+            name!(symbol, String),
+            name!(date, pgrx::datum::Date),
+            name!(skew, Option<f64>),
+            name!(excess_kurtosis, Option<f64>),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::risk::rolling_ratios::pgquant_rolling_moments(query, window)
+}
+
 /// `pgq_` alias for [`crate::risk::rolling_var_es::pgquant_rolling_var_es`].
 #[pg_extern]
 pub fn pgq_rolling_var_es(
