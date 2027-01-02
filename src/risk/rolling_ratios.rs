@@ -183,9 +183,193 @@ pub fn pgquant_rolling_sharpe(
     Ok(pgrx::iter::TableIterator::new(results))
 }
 
+type MomentPair = (Option<f64>, Option<f64>);
+
+type RollingMomentsRow = (String, pgrx::datum::Date, Option<f64>, Option<f64>);
+
+/// Computes population skewness and excess kurtosis
+/// for each complete rolling window.
+pub fn compute_rolling_moments_series(
+    values: &[f64],
+    window: usize,
+) -> Result<Vec<MomentPair>, &'static str> {
+    if window < 4 {
+        return Err("Window size must be at least 4");
+    }
+
+    if values.iter().any(|v| !v.is_finite()) {
+        return Err("Returns array cannot contain NaN or infinite values");
+    }
+
+    values
+        .windows(window)
+        .map(|slice| {
+            if slice.iter().all(|&v| v == slice[0]) {
+                return Ok((None, None));
+            }
+
+            let (_, _, skew, excess) = crate::risk::statistics::compute_jarque_bera(slice)?;
+
+            Ok((Some(skew), Some(excess)))
+        })
+        .collect()
+}
+
+fn push_moments_rows(
+    symbol: &str,
+    rows: &[(pgrx::datum::Date, f64)],
+    window: usize,
+    out: &mut Vec<RollingMomentsRow>,
+) -> Result<(), &'static str> {
+    let values: Vec<f64> = rows.iter().map(|row| row.1).collect();
+
+    for (offset, (skew, excess)) in compute_rolling_moments_series(&values, window)?
+        .into_iter()
+        .enumerate()
+    {
+        out.push((
+            symbol.to_string(),
+            rows[offset + window - 1].0,
+            skew,
+            excess,
+        ));
+    }
+
+    Ok(())
+}
+
+/// Computes rolling population skewness and excess kurtosis.
+/// Constant windows return NULL for both moments.
+#[allow(clippy::type_complexity)]
+#[pg_extern]
+pub fn pgquant_rolling_moments(
+    query: &str,
+    window: default!(i32, 250),
+) -> Result<
+    pgrx::iter::TableIterator<
+        'static,
+        (
+            name!(symbol, String),
+            name!(date, pgrx::datum::Date),
+            name!(skew, Option<f64>),
+            name!(excess_kurtosis, Option<f64>),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    if window < 4 {
+        pgrx::error!("Window size must be at least 4");
+    }
+
+    let mut timeseries = fetch_timeseries(query)?;
+
+    crate::spi_helpers::validate_unique_symbol_dates(
+        timeseries.iter().map(|row| (row.0.as_str(), &row.1)),
+        "pgquant_rolling_moments",
+    );
+
+    if timeseries.iter().any(|row| !row.2.is_finite()) {
+        pgrx::error!("Returns array cannot contain NaN or infinite values");
+    }
+
+    timeseries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+
+    let mut results = Vec::new();
+    let mut current_symbol: Option<String> = None;
+    let mut rows = Vec::new();
+
+    for (symbol, date, value) in timeseries {
+        pgrx::check_for_interrupts!();
+
+        if current_symbol.as_deref() != Some(symbol.as_str()) {
+            if let Some(previous) = current_symbol.take() {
+                push_moments_rows(&previous, &rows, window as usize, &mut results)
+                    .unwrap_or_else(|e| pgrx::error!("{}", e));
+            }
+
+            current_symbol = Some(symbol);
+            rows.clear();
+        }
+
+        rows.push((date, value));
+    }
+
+    if let Some(previous) = current_symbol {
+        push_moments_rows(&previous, &rows, window as usize, &mut results)
+            .unwrap_or_else(|e| pgrx::error!("{}", e));
+    }
+
+    Ok(pgrx::iter::TableIterator::new(results))
+}
+
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    #[test]
+    fn test_rolling_moments_scalar_equality() {
+        let values = [0.01, -0.02, 0.03, 0.04, -0.01, 0.05];
+
+        for window in 4..=values.len() {
+            let actual = compute_rolling_moments_series(&values, window).unwrap();
+
+            assert_eq!(actual.len(), values.len() - window + 1);
+
+            for (i, slice) in values.windows(window).enumerate() {
+                let (_, _, skew, excess) =
+                    crate::risk::statistics::compute_jarque_bera(slice).unwrap();
+
+                assert!((actual[i].0.unwrap() - skew).abs() <= 1e-12);
+                assert!((actual[i].1.unwrap() - excess).abs() <= 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn test_rolling_moments_symmetric() {
+        let values = [-1.0, 1.0, -1.0, 1.0];
+        let result = compute_rolling_moments_series(&values, 4).unwrap();
+
+        assert!(result[0].0.unwrap().abs() <= 1e-12);
+        assert!((result[0].1.unwrap() + 2.0).abs() <= 1e-12);
+    }
+
+    #[test]
+    fn test_rolling_moments_outlier() {
+        let values = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 10.0];
+        let result = compute_rolling_moments_series(&values, 8).unwrap();
+
+        assert!(result[0].0.unwrap() > 0.0);
+        assert!(result[0].1.unwrap() > 0.0);
+    }
+
+    #[test]
+    fn test_rolling_moments_constant() {
+        let result = compute_rolling_moments_series(&[0.01; 5], 4).unwrap();
+
+        assert_eq!(result, vec![(None, None); 2]);
+    }
+
+    #[test]
+    fn test_rolling_moments_short_series() {
+        assert!(compute_rolling_moments_series(&[0.01, 0.02], 4)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn test_rolling_moments_invalid_window() {
+        for window in 0..4 {
+            assert!(compute_rolling_moments_series(&[0.01; 5], window).is_err());
+        }
+    }
+
+    #[test]
+    fn test_rolling_moments_nonfinite() {
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(compute_rolling_moments_series(&[0.01, 0.02, 0.03, invalid], 4).is_err());
+        }
+    }
 
     #[test]
     fn test_rolling_sharpe_large_windows() {
@@ -374,6 +558,78 @@ mod unit_tests {
 #[pg_schema]
 mod tests {
     use super::*;
+
+    #[pg_test]
+    fn test_pgquant_rolling_moments_sql() {
+        let query = "SELECT 'A'::text, DATE '2026-01-01' + i,
+            i::float8 FROM generate_series(0, 4) AS i";
+
+        let count = Spi::get_one::<i64>(&format!(
+            "SELECT count(*) FROM pgquant_rolling_moments($${query}$$, 4)"
+        ))
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(count, 2);
+
+        let correct = Spi::get_one::<bool>(&format!(
+            "SELECT bool_and(abs(skew) <= 1e-12
+                AND abs(excess_kurtosis + 1.36) <= 1e-12)
+             FROM pgquant_rolling_moments($${query}$$, 4)"
+        ))
+        .unwrap()
+        .unwrap();
+
+        assert!(correct);
+
+        let alias_count = Spi::get_one::<i64>(&format!(
+            "SELECT count(*) FROM pgq_rolling_moments($${query}$$, 4)"
+        ))
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(alias_count, count);
+    }
+
+    #[pg_test]
+    fn test_pgquant_rolling_moments_constant() {
+        let result = Spi::get_one::<bool>(
+            "SELECT skew IS NULL AND excess_kurtosis IS NULL
+             FROM pgquant_rolling_moments(
+                $$SELECT 'A'::text, DATE '2026-01-01' + i,
+                  0.01::float8 FROM generate_series(0, 3) AS i$$,
+                4
+             )",
+        )
+        .unwrap()
+        .unwrap();
+
+        assert!(result);
+    }
+
+    #[pg_test(error = "Window size must be at least 4")]
+    fn test_pgquant_rolling_moments_invalid_window() {
+        let _ = pgquant_rolling_moments("SELECT 1", 3);
+    }
+
+    #[pg_test(error = "Returns array cannot contain NaN or infinite values")]
+    fn test_pgquant_rolling_moments_nonfinite() {
+        let _ = pgquant_rolling_moments(
+            "SELECT 'A'::text, DATE '2026-01-01' + i,
+             CASE WHEN i = 1 THEN 'NaN'::float8 ELSE 0.01::float8 END
+             FROM generate_series(0, 3) AS i",
+            4,
+        );
+    }
+
+    #[pg_test(error = "pgquant_rolling_moments: duplicate symbol/date pair for A on 2026-01-01")]
+    fn test_pgquant_rolling_moments_duplicate_dates() {
+        let _ = pgquant_rolling_moments(
+            "SELECT 'A'::text, DATE '2026-01-01', i::float8
+             FROM generate_series(0, 3) AS i",
+            4,
+        );
+    }
 
     #[pg_test]
     fn test_pgquant_rolling_sharpe_multiple_symbols() {
