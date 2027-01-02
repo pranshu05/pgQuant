@@ -169,7 +169,7 @@ SELECT * FROM pgquant_mc_portfolio_var_es(
 );
 ```
 
-Supply a nonempty array of finite weights and a flattened, symmetric, positive definite covariance matrix in the same asset order. For N weights, supply N² finite entries. Confidence must be strictly between 0 and 1, degrees of freedom (`dof`) must be finite and greater than 2, and `paths` must be at least 1,000.
+Supply a nonempty array of finite weights and a flattened, symmetric, positive definite covariance matrix in the same asset order. For N weights, supply N² finite entries. Confidence must be strictly between 0 and 1, degrees of freedom (`dof`) must be finite and greater than 2, and `paths` must be between 1,000 and 1,000,000, inclusive. Counts above this limit are rejected before simulation. At the maximum, the simulated returns vector requires approximately 8 MB of memory, excluding other working allocations.
 
 Each path draws independent Student-t shocks, scales them by `sqrt((dof - 2) / dof)` for unit variance, then applies the Cholesky factor of the covariance matrix. As degrees of freedom increase, the portfolio approaches the Gaussian model in `pgquant_portfolio_var_es`.
 
