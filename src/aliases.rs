@@ -1624,6 +1624,8 @@ pub fn pgq_bootstrap_curve(
     crate::fixed_income::curve_bootstrap::pgquant_bootstrap_curve(
         maturities, coupons, prices, frequency,
     )
+}
+
 /// `pgq_` alias for [`crate::risk::variance_ratio::pgquant_variance_ratio`].
 #[pg_extern]
 pub fn pgq_variance_ratio(
@@ -1640,5 +1642,4 @@ pub fn pgq_variance_ratio(
     ),
 > {
     crate::risk::variance_ratio::pgquant_variance_ratio(returns, q, robust)
-}
 }

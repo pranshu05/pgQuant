@@ -60,7 +60,7 @@ pub fn compute_variance_ratio(
 
         let q_f = q as f64;
         // Rolling sum of q consecutive returns: r_t(q) = sum_{k=0}^{q-1} r_{t-k}
-        let m = n - q_usize + 1;
+        let _m = n - q_usize + 1;
         let mut sum_sq_q = 0.0_f64;
         for t in (q_usize - 1)..n {
             let r_q = prefix[t + 1] - prefix[t + 1 - q_usize];
@@ -182,7 +182,9 @@ mod tests {
         assert!(rob[0].p_value > 0.0 && rob[0].p_value <= 1.0);
     }
 
-    #[pg_test]
+    #[cfg(feature = "pg_test")]
+
+    #[pgrx::pg_test]
     fn test_pgquant_variance_ratio_sql() {
         let res = Spi::get_one::<i64>(
             "SELECT count(*) FROM pgquant_variance_ratio(
