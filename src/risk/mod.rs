@@ -17,3 +17,4 @@ pub mod statistics;
 pub mod stationarity;
 
 pub mod evt;
+pub mod variance_ratio;
