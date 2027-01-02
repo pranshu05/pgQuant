@@ -182,7 +182,6 @@ mod tests {
         assert!(rob[0].p_value > 0.0 && rob[0].p_value <= 1.0);
     }
     #[cfg(feature = "pg_test")]
-    #[cfg(feature = "pg_test")]
     #[pgrx::pg_test]
     fn test_pgquant_variance_ratio_sql() {
         let res = Spi::get_one::<i64>(
