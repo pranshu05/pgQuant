@@ -162,13 +162,17 @@ mod tests {
         let mut r = Vec::with_capacity(500);
         let mut prev = 0.01_f64;
         for i in 0..500 {
-            let eps = (((i * 1103515245 + 12345) % 1000) as f64 / 1000.0 - 0.5) * 0.02;
+            let eps = ((((i as u64).wrapping_mul(1103515245).wrapping_add(12345) % 1000) as f64) / 1000.0 - 0.5) * 0.02;
             prev = -0.3 * prev + eps;
             r.push(prev);
         }
         let rows = compute_variance_ratio(&r, &[2], false).unwrap();
         assert!(rows[0].vr < 1.0, "expected VR(2) < 1, got {}", rows[0].vr);
-        assert!(rows[0].z_stat < 0.0, "expected negative z_stat, got {}", rows[0].z_stat);
+        assert!(
+            rows[0].z_stat < 0.0,
+            "expected negative z_stat, got {}",
+            rows[0].z_stat
+        );
     }
 
     #[test]
@@ -183,8 +187,7 @@ mod tests {
     }
 
     #[cfg(feature = "pg_test")]
-
-    #[pgrx::pg_test]
+#[pgrx::pg_test]
     fn test_pgquant_variance_ratio_sql() {
         let res = Spi::get_one::<i64>(
             "SELECT count(*) FROM pgquant_variance_ratio(
