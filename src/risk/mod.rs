@@ -4,6 +4,7 @@ pub mod es_backtest;
 pub mod es_decomposition;
 pub mod portfolio;
 pub mod ratios;
+pub mod rolling_corr;
 pub mod rolling_ratios;
 pub mod rolling_var_es;
 pub mod var_backtest;

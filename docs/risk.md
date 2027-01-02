@@ -799,3 +799,27 @@ A large p-value means the test did not find sufficient evidence of autocorrelati
 at the selected lags. The function requires at least three finite returns,
 `1 <= lags < n`, and nonzero variance in the series being tested. For example,
 alternating returns of equal magnitude become constant when squared.
+
+
+### `pgquant_rolling_corr(query TEXT, benchmark TEXT, window INTEGER DEFAULT 250)`
+
+Computes rolling Pearson correlations against a benchmark.
+
+Example:
+
+    SELECT * FROM pgquant_rolling_corr(
+        'SELECT symbol, date, simple_return FROM daily_returns',
+        'SPY', 60
+    );
+
+Returns symbol, date, and nullable corr.
+
+- Aligns observations by shared dates.
+- Returns only complete windows.
+- Labels each window by its final date.
+- Returns NULL for zero-variance windows.
+- Excludes the benchmark itself.
+- Skips symbols with insufficient shared observations.
+- Rejects invalid windows, missing benchmarks, duplicate dates and non-finite returns.
+
+Alias: `pgq_rolling_corr`.
