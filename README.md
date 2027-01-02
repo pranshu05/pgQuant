@@ -25,6 +25,8 @@ pgQuant is a PostgreSQL extension written in Rust with `pgrx` that brings quanti
 - Extreme value theory (EVT) tail VaR and ES using peaks over threshold and a generalized Pareto fit (`pgquant_evt_tail`).
 - Gaussian VaR and ES of a portfolio from its weights and a covariance matrix (`pgquant_portfolio_var_es`).
 - Rolling VaR and ES over a window (`pgquant_rolling_var_es`), rolling Sharpe (`pgquant_rolling_sharpe`), and backtesting for VaR (`pgquant_var_backtest`) and ES (`pgquant_es_backtest`).
+- Age-weighted historical VaR and ES, so recent observations count for more (`pgquant_var_es_age_weighted`).
+- Ljung-Box test for autocorrelation in returns or in squared returns (`pgquant_ljung_box`).
 - Historical ES split across the assets of a portfolio, with marginal and component contributions (`pgquant_es_decomposition`).
 - Drawdown and risk-adjusted ratios: `pgquant_max_drawdown`, `pgquant_drawdown_stats`, `pgquant_calmar`, `pgquant_sharpe`, `pgquant_sortino`, `pgquant_alpha`, `pgquant_beta`, `pgquant_tracking_error`, `pgquant_information_ratio`.
 - Growth-optimal position sizing from a return series (`pgquant_kelly_fraction`).
@@ -63,7 +65,7 @@ pgQuant is a PostgreSQL extension written in Rust with `pgrx` that brings quanti
 - American call/put pricing with the Cox-Ross-Rubinstein binomial tree (`pgquant_binomial_american`).
 
 **Fixed income** ([docs/fixed-income.md](docs/fixed-income.md))
-- Fixed-coupon bond pricing (`pgquant_bond_price`), yield to maturity (`pgquant_bond_ytm`), Macaulay duration, modified duration and convexity (`pgquant_bond_duration`), and Nelson-Siegel / Nelson-Siegel-Svensson yield curve fitting and evaluation (`pgquant_ns_fit`, `pgquant_ns_yield`, `pgquant_nss_fit`, `pgquant_nss_yield`).
+- Fixed-coupon bond pricing (`pgquant_bond_price`), yield to maturity (`pgquant_bond_ytm`), Macaulay duration, modified duration and convexity (`pgquant_bond_duration`), Nelson-Siegel / Nelson-Siegel-Svensson yield curve fitting and evaluation (`pgquant_ns_fit`, `pgquant_ns_yield`, `pgquant_nss_fit`, `pgquant_nss_yield`), and zero-coupon curve bootstrap from bond prices (`pgquant_bootstrap_curve`).
 
 ## Installation
 

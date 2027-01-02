@@ -408,6 +408,9 @@ fn nss_fit_value(maturities: &[f64], yields: &[f64]) -> Result<NssFit, String> {
     let ns_sse = ns_rmse * ns_rmse * n;
 
     // Coarse 2D log-grid over (log lambda1, log lambda2) with strict ordering lambda1 < lambda2.
+    // The bounds are a heuristic taken from the data, not a guarantee: a curve whose decay
+    // sits outside [min maturity * 0.02, max maturity * 10] is reachable only through the
+    // Nelder-Mead simplex, which is allowed two log units past either end.
     let min_positive = sorted.iter().copied().find(|t| *t > 0.0).unwrap_or(1.0);
     let max_maturity = sorted[sorted.len() - 1];
     let log_lo = (min_positive * 0.02).ln();
@@ -667,6 +670,9 @@ mod unit_tests {
         assert_close(b2, -0.02, 1e-6);
         assert_close(b3, 0.015, 1e-6);
         assert!(l1 < l2, "expected lambda1 < lambda2, got {l1} and {l2}");
+        // The tolerances are deliberately asymmetric: the SSE surface is far flatter in the
+        // long decay, so lambda2 is identified much less sharply than lambda1. Tightening
+        // this to 1e-3 turns the test into an occasional failure that looks like a flake.
         assert_close(l1, 1.5, 1e-3);
         assert_close(l2, 8.0, 1e-2);
         assert!(rmse < 1e-9, "rmse should be ~0, got {rmse}");

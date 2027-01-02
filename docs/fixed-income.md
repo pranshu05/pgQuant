@@ -141,6 +141,11 @@ evaluates the four-factor curve at maturity `tau` years. Both `lambda1` and
 
 Aliases: `pgq_nss_fit`, `pgq_nss_yield`.
 
+The fitted `beta0` to `beta3` are only meaningful paired with `lambda1` and
+`lambda2` in the order returned: the fit enforces `lambda1 < lambda2`, so a
+curve written down with the long-end decay first comes back with the two
+curvature terms swapped over.
+
 ```sql
 -- Fit a two-hump yield curve.
 SELECT * FROM pgquant_nss_fit(
