@@ -130,6 +130,12 @@ At `time = 0` the price is intrinsic. With `volatility = 0` the underlying follo
 
 Invalid inputs raise errors that name the offending argument: a non-positive spot or strike, a negative time, a negative volatility, or a non-finite rate or dividend yield. `option_type` must be `'call'` or `'put'`.
 
+For small positive volatility, the tree evaluates the risk-neutral
+probability and near-the-money payoffs without subtracting nearly equal
+floating-point values. Valid small-volatility cases therefore retain
+their representable option values, rather than producing invalid
+probabilities from rounded up and down factors.
+
 `steps` must be between `1` and `100000`. Inputs so extreme that the up and down factors stop being finite, or that push the risk-neutral probability outside `[0, 1]`, are rejected rather than producing a meaningless price.
 
 `tolerance` must be finite and greater than zero, and the observed option price must be finite and non-negative.

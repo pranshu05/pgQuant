@@ -96,34 +96,49 @@ pub fn compute_binomial_american(
         return Err("Option price overflowed: inputs are too extreme");
     }
 
-    let growth = ((rate - dividend_yield) * dt).exp();
-    let p = (growth - d) / (u - d);
+    let log_growth = (rate - dividend_yield) * dt;
+    if !(-log_u..=log_u).contains(&log_growth) {
+        return Err("Risk-neutral probability is outside [0, 1]: inputs are too extreme for the number of steps");
+    }
+
+    // Scale by u and use exp_m1 to avoid cancellation when u and d approach 1.
+    let p = (log_growth - log_u).exp() * -(-log_u - log_growth).exp_m1() / -(-2.0 * log_u).exp_m1();
     if !(0.0..=1.0).contains(&p) {
         return Err("Risk-neutral probability is outside [0, 1]: inputs are too extreme for the number of steps");
     }
 
     let discount = (-rate * dt).exp();
-    let intrinsic = |price: f64| -> f64 {
-        if is_call {
-            (price - strike).max(0.0)
-        } else {
-            (strike - price).max(0.0)
-        }
-    };
-
     let log_spot = spot.ln();
-    let step_log_u = 2.0 * log_u;
+    let intrinsic = |log_move: f64| -> Result<f64, &'static str> {
+        let payoff = if log_move.abs() <= 0.5 {
+            // Preserve small price changes without subtracting rounded node prices.
+            let change = log_move.exp_m1();
+            if !spot.mul_add(change, spot).is_finite() {
+                return Err("Option price overflowed: inputs are too extreme");
+            }
+            spot.mul_add(change, spot - strike)
+        } else {
+            let price = (log_spot + log_move).exp();
+            if !price.is_finite() {
+                return Err("Option price overflowed: inputs are too extreme");
+            }
+            price - strike
+        };
+
+        Ok(if is_call {
+            payoff.max(0.0)
+        } else {
+            (-payoff).max(0.0)
+        })
+    };
 
     // Terminal payoffs across the last level of the tree.
     let n = steps as usize;
     let n_f64 = n as f64;
     let mut values: Vec<f64> = Vec::with_capacity(n + 1);
     for j in 0..=n {
-        let price = (log_spot + n_f64 * log_u - (j as f64) * step_log_u).exp();
-        if !price.is_finite() {
-            return Err("Option price overflowed: inputs are too extreme");
-        }
-        values.push(intrinsic(price));
+        let log_move = (n_f64 - 2.0 * j as f64) * log_u;
+        values.push(intrinsic(log_move)?);
     }
 
     // Walk backwards with early exercise at every node. Node (level, j) has
@@ -134,12 +149,9 @@ pub fn compute_binomial_american(
         pgrx::check_for_interrupts!();
         let level_f64 = level as f64;
         for j in 0..=level {
-            let price = (log_spot + level_f64 * log_u - (j as f64) * step_log_u).exp();
-            if !price.is_finite() {
-                return Err("Option price overflowed: inputs are too extreme");
-            }
+            let log_move = (level_f64 - 2.0 * j as f64) * log_u;
             let continuation = discount * (p * values[j] + (1.0 - p) * values[j + 1]);
-            values[j] = continuation.max(intrinsic(price));
+            values[j] = continuation.max(intrinsic(log_move)?);
         }
     }
     Ok(values[0])
@@ -356,6 +368,81 @@ mod unit_tests {
     }
 
     #[test]
+    fn test_small_positive_volatility() {
+        for (sigma, expected) in [(1e-16, 5e-15), (1e-17, 5e-16)] {
+            for is_call in [true, false] {
+                let price =
+                    compute_binomial_american(100.0, 100.0, 1.0, 0.0, sigma, is_call, 0.0, 1)
+                        .unwrap();
+
+                assert!(
+                    (price - expected).abs() <= expected * 1e-10,
+                    "sigma = {sigma}, is_call = {is_call}, price = {price}, expected = {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_small_volatility_payoff_precision() {
+        let expected = 5e-11;
+
+        for is_call in [true, false] {
+            let price =
+                compute_binomial_american(100.0, 100.0, 1.0, 0.0, 1e-12, is_call, 0.0, 1).unwrap();
+
+            assert!(
+                (price - expected).abs() <= expected * 1e-10,
+                "is_call = {is_call}, price = {price}, expected = {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_small_volatility_probability_boundaries() {
+        let sigma = 1e-16;
+
+        let call =
+            compute_binomial_american(100.0, 100.0, 1.0, sigma, sigma, true, 0.0, 1).unwrap();
+        let put =
+            compute_binomial_american(100.0, 100.0, 1.0, -sigma, sigma, false, 0.0, 1).unwrap();
+
+        assert!((call - 1e-14).abs() <= 1e-24);
+        assert!((put - 1e-14).abs() <= 1e-24);
+
+        for rate in [2.0 * sigma, -2.0 * sigma] {
+            assert!(
+                compute_binomial_american(100.0, 100.0, 1.0, rate, sigma, true, 0.0, 1).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn test_small_volatility_multiple_steps() {
+        let expected = 3.5355339059327375e-15;
+
+        for is_call in [true, false] {
+            let price =
+                compute_binomial_american(100.0, 100.0, 1.0, 0.0, 1e-16, is_call, 0.0, 2).unwrap();
+            assert!((price - expected).abs() <= expected * 1e-10);
+        }
+    }
+
+    #[test]
+    fn test_small_volatility_near_the_money() {
+        let strike = 1.0 + f64::EPSILON;
+
+        for (is_call, expected) in [
+            (true, 3.8897769753748444e-16),
+            (false, 6.110_223_024_625_158e-16),
+        ] {
+            let price =
+                compute_binomial_american(1.0, strike, 1.0, 0.0, 1e-15, is_call, 0.0, 1).unwrap();
+            assert!((price - expected).abs() <= expected * 1e-10);
+        }
+    }
+
+    #[test]
     fn test_validation_errors() {
         let err =
             compute_binomial_american(100.0, 100.0, 1.0, 0.05, 0.20, true, 0.0, 0).unwrap_err();
@@ -460,6 +547,23 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(otm, otm_european);
+    }
+
+    #[pg_test]
+    fn test_pgquant_binomial_american_small_vol_sql() {
+        for (sql, expected) in [
+            (
+                "SELECT pgquant_binomial_american(100, 100, 1, 0, 1e-16, 'call', 0, 1)",
+                5e-15,
+            ),
+            (
+                "SELECT pgquant_binomial_american(100, 100, 1, 0, 1e-17, 'put', 0, 1)",
+                5e-16,
+            ),
+        ] {
+            let price = Spi::get_one::<f64>(sql).unwrap().unwrap();
+            assert!((price - expected).abs() <= expected * 1e-10);
+        }
     }
 
     #[pg_test]
