@@ -648,6 +648,11 @@ position is short; it is not floored at zero. Small variance can give a
 fraction above 1, which implies leverage and the drawdown that comes with it,
 so treat large values as a warning rather than a target. Fewer than two
 returns, non-finite input, or zero variance raise an error.
+### `pgquant_variance_ratio(returns DOUBLE PRECISION[], q INTEGER[] DEFAULT ARRAY[2, 4, 8, 16], robust BOOLEAN DEFAULT true)`
+- **Returns:** Table of `(q, vr, z_stat, p_value)` for Lo & MacKinlay (1988) variance ratio tests.
+- **When to use `robust`:** Use `robust = true` (default) for daily equity returns or series with volatility clustering; use `robust = false` for homoskedastic / i.i.d. returns.
+- **Interpretation:** `vr < 1` indicates mean reversion, `vr > 1` indicates momentum, and `vr ≈ 1` matches a random walk.
+
 
 ## Errors
 

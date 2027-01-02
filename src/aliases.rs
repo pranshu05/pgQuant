@@ -1646,3 +1646,21 @@ pub fn pgq_bootstrap_curve(
         maturities, coupons, prices, frequency,
     )
 }
+
+/// `pgq_` alias for [`crate::risk::variance_ratio::pgquant_variance_ratio`].
+#[pg_extern]
+pub fn pgq_variance_ratio(
+    returns: Vec<f64>,
+    q: default!(Vec<i32>, "ARRAY[2, 4, 8, 16]"),
+    robust: default!(bool, true),
+) -> TableIterator<
+    'static,
+    (
+        name!(q, i32),
+        name!(vr, f64),
+        name!(z_stat, f64),
+        name!(p_value, f64),
+    ),
+> {
+    crate::risk::variance_ratio::pgquant_variance_ratio(returns, q, robust)
+}
