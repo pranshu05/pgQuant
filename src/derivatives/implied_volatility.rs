@@ -11,6 +11,7 @@ use super::black_scholes::{compute_bs_price, validate_bs_inputs};
 /// tiny (deep ITM/OTM), because it is bracketing rather than Newton-based.
 struct ImpliedVolProblem {
     target: f64,
+    volatility_scale: f64,
     spot: f64,
     strike: f64,
     time: f64,
@@ -23,7 +24,7 @@ impl CostFunction for ImpliedVolProblem {
     type Param = f64;
     type Output = f64;
 
-    fn cost(&self, sigma: &Self::Param) -> Result<Self::Output, argmin::core::Error> {
+    fn cost(&self, scaled_sigma: &Self::Param) -> Result<Self::Output, argmin::core::Error> {
         #[cfg(not(test))]
         pgrx::check_for_interrupts!();
         let price = compute_bs_price(
@@ -31,7 +32,7 @@ impl CostFunction for ImpliedVolProblem {
             self.strike,
             self.time,
             self.rate,
-            *sigma,
+            *scaled_sigma / self.volatility_scale,
             self.is_call,
             self.dividend_yield,
         )
@@ -58,8 +59,9 @@ impl CostFunction for ImpliedVolProblem {
 /// - `price` equal to the upper bound: the root is at infinity -> error.
 /// - `price` outside the bounds: no σ exists -> error.
 ///
-/// `tolerance` bounds the absolute error of the returned volatility (Brent's
-/// convergence uses half the tolerance as its effective interval size).
+/// `tolerance` targets absolute accuracy in annualized volatility, subject
+/// to floating-point resolution. Short maturities use total volatility
+/// as the search parameter, with the tolerance scaled accordingly.
 #[allow(clippy::too_many_arguments)]
 pub fn compute_implied_volatility(
     option_price: f64,
@@ -114,20 +116,36 @@ pub fn compute_implied_volatility(
         );
     }
 
-    // Expand the upper bracket by doubling until the price exceeds the
-    // market price. The price converges to `upper` as σ -> ∞, which is
-    // strictly above `option_price` at this point, so this terminates.
-    let mut sigma_hi = 0.5_f64;
-    let mut hi_price =
-        compute_bs_price(spot, strike, time, rate, sigma_hi, is_call, dividend_yield)
-            .map_err(String::from)?;
+    // Search total volatility for short maturities to avoid an
+    // excessively large annualized-volatility bracket. Keep the
+    // original parameterization for T >= 1 to preserve bit-identical results.
+    let volatility_scale = time.sqrt().min(1.0);
+    let mut scaled_hi = 0.5_f64;
+    let mut hi_price = compute_bs_price(
+        spot,
+        strike,
+        time,
+        rate,
+        scaled_hi / volatility_scale,
+        is_call,
+        dividend_yield,
+    )
+    .map_err(String::from)?;
     let mut iterations = 0;
     while hi_price < option_price && iterations < 100 {
         #[cfg(not(test))]
         pgrx::check_for_interrupts!();
-        sigma_hi *= 2.0;
-        hi_price = compute_bs_price(spot, strike, time, rate, sigma_hi, is_call, dividend_yield)
-            .map_err(String::from)?;
+        scaled_hi *= 2.0;
+        hi_price = compute_bs_price(
+            spot,
+            strike,
+            time,
+            rate,
+            scaled_hi / volatility_scale,
+            is_call,
+            dividend_yield,
+        )
+        .map_err(String::from)?;
         iterations += 1;
     }
     if hi_price < option_price {
@@ -139,6 +157,7 @@ pub fn compute_implied_volatility(
 
     let problem = ImpliedVolProblem {
         target: option_price,
+        volatility_scale,
         spot,
         strike,
         time,
@@ -147,7 +166,7 @@ pub fn compute_implied_volatility(
         dividend_yield,
     };
 
-    let solver = BrentRoot::new(0.0_f64, sigma_hi, tolerance);
+    let solver = BrentRoot::new(0.0_f64, scaled_hi, tolerance * volatility_scale);
     let result = Executor::new(problem, solver)
         .configure(|state| state.max_iters(200))
         .run()
@@ -158,7 +177,7 @@ pub fn compute_implied_volatility(
         .get_best_param()
         .ok_or_else(|| "Implied volatility root finding failed: no root found".to_string())?;
 
-    Ok(*sigma)
+    Ok(*sigma / volatility_scale)
 }
 
 /// Recovers the volatility implied by a market option price under the
@@ -170,8 +189,8 @@ pub fn compute_implied_volatility(
 ///   undefined)
 /// - `option_type`: `'call'` or `'put'` (case-insensitive, trimmed)
 /// - `dividend_yield`: continuous dividend yield `q` (default 0.0)
-/// - `tolerance`: absolute error bound on the returned volatility
-///   (default 1e-8; must be > 0)
+/// - `tolerance`: target absolute accuracy in annualized volatility,
+///   subject to floating-point resolution (default 1e-8; must be > 0)
 ///
 /// The price must lie strictly between the deterministic zero-volatility
 /// value and the volatility-∞ bound of the option, otherwise an error is
@@ -222,6 +241,70 @@ mod unit_tests {
             iv,
             price
         );
+    }
+
+    #[test]
+    fn test_implied_volatility_extreme_maturity() {
+        let price = 38.29249225480262;
+        let expected = 1e50;
+
+        for is_call in [true, false] {
+            let iv =
+                compute_implied_volatility(price, 100.0, 100.0, 1e-100, 0.0, is_call, 0.0, 1e-8)
+                    .unwrap();
+
+            assert!((iv / expected - 1.0).abs() < 1e-8);
+        }
+    }
+
+    #[test]
+    fn test_implied_volatility_short_maturity_reference() {
+        for time in [1e-64_f64, 1e-100, 1e-300, f64::from_bits(1)] {
+            for (spot, strike, v, call, put) in [
+                (100.0, 100.0, 0.2, 7.965567455405796, 7.965567455405796),
+                (100.0, 100.0, 1.0, 38.29249225480262, 38.29249225480262),
+                (100.0, 100.0, 3.0, 86.63855974622838, 86.63855974622838),
+                (100.0, 105.0, 0.3, 9.881655682215353, 14.881655682215346),
+                (100.0, 70.0, 0.8, 43.838221805958455, 13.838221805958451),
+            ] {
+                let expected = v / time.sqrt();
+
+                for (price, is_call) in [(call, true), (put, false)] {
+                    let iv = compute_implied_volatility(
+                        price, spot, strike, time, 0.0, is_call, 0.0, 1e-8,
+                    )
+                    .unwrap();
+
+                    assert!(
+                        (iv / expected - 1.0).abs() < 1e-12,
+                        "time={time:e}, expected={expected:e}, iv={iv:e}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_implied_volatility_short_maturity_small_total_volatility() {
+        for (time, price) in [
+            (1e-100, 7.978845608028654e-50),
+            (1e-300, 7.978845608028654e-150),
+        ] {
+            let iv = compute_implied_volatility(price, 100.0, 100.0, time, 0.0, true, 0.0, 1e-8)
+                .unwrap();
+
+            assert!((iv - 0.2).abs() < 1e-8, "iv={iv:e}");
+        }
+    }
+
+    #[test]
+    fn test_implied_volatility_scaling_boundary() {
+        for time in [0.99, 1.01] {
+            for sigma in [0.2, 0.8] {
+                round_trip(100.0, 105.0, time, 0.03, sigma, true, 0.02);
+                round_trip(105.0, 100.0, time, 0.03, sigma, false, 0.02);
+            }
+        }
     }
 
     #[test]
@@ -321,6 +404,19 @@ mod unit_tests {
 mod tests {
     use super::{compute_bs_price, compute_implied_volatility, pgquant_implied_volatility};
     use pgrx::prelude::*;
+
+    #[pg_test]
+    fn test_pgquant_implied_volatility_extreme_maturity() {
+        let iv = Spi::get_one::<f64>(
+            "SELECT pgquant_implied_volatility(
+                38.29249225480262, 100, 100, 1e-100, 0, 'call'
+            )",
+        )
+        .unwrap()
+        .unwrap();
+
+        assert!((iv / 1e50 - 1.0).abs() < 1e-12);
+    }
 
     #[pg_test]
     fn test_pgquant_implied_volatility_round_trip_sql() {
