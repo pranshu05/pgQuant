@@ -135,6 +135,8 @@ pub fn pgquant_portfolio_var_es(
     TableIterator::once((risk.mean, risk.volatility, risk.var, risk.es))
 }
 
+const MAX_MC_PATHS: i32 = 1_000_000;
+
 fn compute_mc_portfolio_var_es(
     weights: &[f64],
     cov_matrix: &[f64],
@@ -157,6 +159,9 @@ fn compute_mc_portfolio_var_es(
     }
     if paths < 1000 {
         return Err("paths must be at least 1000.".into());
+    }
+    if paths > MAX_MC_PATHS {
+        return Err(format!("paths must be at most {MAX_MC_PATHS}."));
     }
     let n = weights.len();
     let factor = DMatrix::from_row_slice(n, n, cov_matrix)
@@ -188,6 +193,8 @@ fn compute_mc_portfolio_var_es(
 
 /// Seeded Monte Carlo loss VaR and ES with independent unit-variance Student-t
 /// innovations correlated by the Cholesky factor of the asset covariance.
+///
+/// `paths` must be between 1,000 and 1,000,000, inclusive.
 #[pg_extern]
 pub fn pgquant_mc_portfolio_var_es(
     weights: Vec<f64>,
@@ -259,6 +266,24 @@ mod unit_tests {
     }
 
     #[test]
+    fn mc_portfolio_accepts_max_paths() {
+        let (var, es) =
+            compute_mc_portfolio_var_es(&[1.0], &[0.04], 0.95, 5.0, 1_000_000, 42, || {}).unwrap();
+
+        assert!(var.is_finite() && es.is_finite());
+        assert!(es >= var);
+    }
+
+    #[test]
+    fn mc_portfolio_rejects_paths_above_limit() {
+        let result = compute_mc_portfolio_var_es(&[1.0], &[0.04], 0.95, 5.0, 1_000_001, 42, || {
+            panic!("Over-limit paths reached sampling")
+        });
+
+        assert_eq!(result.unwrap_err(), "paths must be at most 1000000.");
+    }
+
+    #[test]
     fn mc_portfolio_validation() {
         let error = |w: &[f64], c: &[f64], conf, dof, paths| {
             compute_mc_portfolio_var_es(w, c, conf, dof, paths, 42, || {}).unwrap_err()
@@ -280,7 +305,12 @@ mod unit_tests {
         for dof in [1.0, 2.0, f64::NAN, f64::INFINITY] {
             assert!(error(&WEIGHTS, &COV, 0.95, dof, 1000).contains("dof"));
         }
-        assert!(error(&WEIGHTS, &COV, 0.95, 5.0, 999).contains("paths"));
+        for paths in [-1, 0, 999] {
+            assert_eq!(
+                error(&WEIGHTS, &COV, 0.95, 5.0, paths),
+                "paths must be at least 1000."
+            );
+        }
     }
 
     #[test]
@@ -366,6 +396,15 @@ mod tests {
                      FROM pgquant_mc_portfolio_var_es(ARRAY[1.0], ARRAY[0.04]) a
                      CROSS JOIN pgq_mc_portfolio_var_es(ARRAY[1.0], ARRAY[0.04], 0.95, 5, 10000, 42) b";
         assert_eq!(Spi::get_one::<bool>(query).unwrap(), Some(true));
+    }
+
+    #[pg_test(error = "paths must be at most 1000000.")]
+    fn test_mc_portfolio_sql_paths_above_limit() {
+        let _ = Spi::get_one::<i32>(
+            "SELECT paths_used FROM pgquant_mc_portfolio_var_es(
+                ARRAY[1.0], ARRAY[0.04], 0.95, 5.0, 1000001, 42
+            )",
+        );
     }
 
     #[pg_test(error = "Covariance matrix must be positive definite (Cholesky failed).")]
