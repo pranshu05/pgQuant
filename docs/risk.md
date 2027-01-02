@@ -764,7 +764,7 @@ The regression has a constant and no trend:
 - At least 20 observations must be left after differencing and lags, because MacKinnon simulated no smaller sample.
 - `lags` must not be negative, and there must be more observations than coefficients. Very long series allow fewer lags, to limit memory: 49 for 100,000 values. The error names the largest `lags` allowed.
 - NaN and infinite values are rejected.
-- A constant series, or one that the regression fits exactly such as a straight line, raises an error, because the t-statistic is undefined.
+- A constant series, or one that the regression fits exactly such as a straight line, raises an error, because the t-statistic is undefined. A series counts as constant when its lagged level moves by no more than rounding error, judged against its own values, so a small variation on a large level, such as `1e9 + 1e-3 * sin(i)`, is still tested.
 
 ## Return series diagnostics
 

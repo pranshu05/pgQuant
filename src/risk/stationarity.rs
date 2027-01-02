@@ -28,6 +28,10 @@ const MAX_REGRESSION_VALUES: usize = 5_000_000;
 /// error rather than variation.
 const RELATIVE_TOLERANCE: f64 = 1e-12;
 
+/// A column whose values move by less than this, relative to the largest of
+/// them, moves by rounding error only: a few units in the last place.
+const RESOLUTION: f64 = 64.0 * f64::EPSILON;
+
 /// Result of an augmented Dickey-Fuller test.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AdfTestResult {
@@ -47,10 +51,22 @@ fn critical_values(n_obs: usize) -> [f64; 3] {
 }
 
 /// Subtracts the mean, which is the same as having a constant in the regression.
+///
+/// The second pass removes the rounding error of the first mean. It matters
+/// when the level is large next to the variation: for values near 1e9, the
+/// first mean is off by about 1e-7, which would shift every centred value.
 fn centered(values: impl Iterator<Item = f64>) -> DVector<f64> {
-    let column = DVector::from_vec(values.collect());
-    let mean = column.mean();
-    column.add_scalar(-mean)
+    let mut column = DVector::from_vec(values.collect());
+    for _ in 0..2 {
+        let mean = column.mean();
+        column.add_scalar_mut(-mean);
+    }
+    column
+}
+
+/// The largest absolute value, which sets how finely a column can vary.
+fn max_abs(values: impl Iterator<Item = f64>) -> f64 {
+    values.fold(0.0_f64, |max, value| max.max(value.abs()))
 }
 
 /// The t-statistic of `gamma` in
@@ -59,30 +75,39 @@ fn centered(values: impl Iterator<Item = f64>) -> DVector<f64> {
 /// The caller makes sure that there are more observations than coefficients.
 fn adf_statistic(series: &[f64], lags: usize) -> Result<f64, &'static str> {
     const SINGULAR: &str =
-        "Series must vary: the lagged level is constant or collinear with the lagged differences";
+        "Series must vary: the lagged level does not move by more than rounding \
+         error, or it is collinear with the lagged differences";
 
-    // The statistic does not depend on the scale, and this keeps the squares finite.
-    let scale = series.iter().fold(0.0_f64, |max, y| max.max(y.abs()));
-    if scale == 0.0 {
+    // The statistic does not depend on the scale. Dividing by a power of two
+    // keeps the squares finite without rounding any value, so a small
+    // variation on a large level survives.
+    let largest = max_abs(series.iter().copied());
+    if largest == 0.0 {
         return Err(SINGULAR);
     }
+    let scale = 2.0_f64.powi(largest.log2().floor() as i32);
     let y: Vec<f64> = series.iter().map(|value| value / scale).collect();
     let dy: Vec<f64> = y.windows(2).map(|pair| pair[1] - pair[0]).collect();
     let n = dy.len() - lags;
+    let sqrt_n = (n as f64).sqrt();
 
     // The level comes last, so that the last step of the QR decomposition holds
     // what it explains beyond the lagged differences.
-    let mut columns: Vec<DVector<f64>> = (1..=lags)
-        .map(|lag| centered(dy[lags - lag..].iter().copied().take(n)))
+    let mut raw_columns: Vec<&[f64]> = (1..=lags)
+        .map(|lag| &dy[lags - lag..lags - lag + n])
         .collect();
-    columns.push(centered(y[lags..].iter().copied().take(n)));
-    for column in &mut columns {
+    raw_columns.push(&y[lags..lags + n]);
+    let mut columns = Vec::with_capacity(raw_columns.len());
+    for raw in raw_columns {
+        let mut column = centered(raw.iter().copied());
         let norm = column.norm();
-        // Values are at most one in size, so this is relative to the series.
-        if norm <= RELATIVE_TOLERANCE * (n as f64).sqrt() {
+        // Measured against the column's own values rather than the whole
+        // series, so a large level does not hide a small variation.
+        if norm <= RESOLUTION * max_abs(raw.iter().copied()) * sqrt_n {
             return Err(SINGULAR);
         }
-        *column /= norm;
+        column /= norm;
+        columns.push(column);
     }
 
     let k = columns.len();
@@ -95,7 +120,8 @@ fn adf_statistic(series: &[f64], lags: usize) -> Result<f64, &'static str> {
     let response = centered(dy[lags..].iter().copied());
     let explained = q.transpose() * &response;
     let residuals = &response - &q * &explained;
-    if residuals.norm() <= RELATIVE_TOLERANCE * (n as f64).sqrt() {
+    let exact = RESOLUTION * max_abs(dy[lags..].iter().copied()) * sqrt_n;
+    if residuals.norm() <= exact.max(RELATIVE_TOLERANCE * response.norm()) {
         return Err("Series is fitted exactly: the residual variance is zero");
     }
     let residual_std_error = residuals.norm() / ((n - k - 1) as f64).sqrt();
@@ -368,6 +394,34 @@ mod unit_tests {
     }
 
     #[test]
+    fn test_adf_accepts_a_small_variation_on_a_large_level() {
+        let wave: Vec<f64> = (1..=200)
+            .map(|i| 1e9 + 1e-3 * (i as f64 * 0.7).sin())
+            .collect();
+        let offset = |level: f64, size: f64| -> Vec<f64> {
+            noise(200).iter().map(|e| level + size * e).collect()
+        };
+        for series in [
+            wave,
+            offset(1e12, 1.0),
+            offset(1e6, 1e-6),
+            offset(1e9, 1e-3),
+        ] {
+            let statistic = compute_adf_test(&series, 0).unwrap().statistic;
+            // The same values moved to a mean of zero, which is exact here.
+            let mean = series.iter().sum::<f64>() / series.len() as f64;
+            let shifted: Vec<f64> = series.iter().map(|y| y - mean).collect();
+            let expected = compute_adf_test(&shifted, 0).unwrap().statistic;
+            assert!(
+                (statistic - expected).abs() < 1e-10,
+                "{statistic} vs {expected} for level {}",
+                series[0]
+            );
+            assert!(compute_adf_test(&series, 2).is_ok());
+        }
+    }
+
+    #[test]
     fn test_adf_rejects_exact_fit() {
         // Every step of a straight line is the same, so nothing is left over.
         let series: Vec<f64> = (0..50).map(|i| 0.1 * i as f64).collect();
@@ -456,8 +510,20 @@ mod tests {
         .unwrap();
     }
 
+    #[pg_test]
+    fn test_pg_adf_test_large_level() {
+        let statistic = Spi::get_one::<f64>(
+            "SELECT statistic FROM pgquant_adf_test(
+                ARRAY(SELECT 1e9 + 1e-3 * sin(i * 0.7) FROM generate_series(1, 200) AS g(i))
+            )",
+        )
+        .unwrap()
+        .unwrap();
+        assert!(statistic.is_finite());
+    }
+
     #[pg_test(
-        error = "Series must vary: the lagged level is constant or collinear with the lagged differences"
+        error = "Series must vary: the lagged level does not move by more than rounding error, or it is collinear with the lagged differences"
     )]
     fn test_pg_adf_test_constant_series() {
         Spi::run("SELECT * FROM pgquant_adf_test(array_fill(0.1::float8, ARRAY[50]))").unwrap();
