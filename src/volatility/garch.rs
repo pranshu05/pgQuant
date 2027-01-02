@@ -176,11 +176,107 @@ pub fn pgquant_garch11_t(
 
     Ok(TableIterator::new(vec![(omega, alpha, beta, nu, loglik)]))
 }
+fn garch11_forecast_path(
+    omega: f64,
+    alpha: f64,
+    beta: f64,
+    returns: &[f64],
+    horizon: i32,
+) -> Vec<(i32, f64, f64)> {
+    if horizon < 1 {
+        pgrx::error!("pgquant_garch11_forecast: Horizon must be at least 1.");
+    }
+    if returns.len() < 10 {
+        pgrx::error!("Need at least 10 observations for GARCH(1,1) estimation");
+    }
+    if returns.iter().any(|r| !r.is_finite()) {
+        pgrx::error!("pgquant_garch11_forecast: Returns must contain only finite values.");
+    }
+    if ![omega, alpha, beta].iter().all(|p| p.is_finite())
+        || omega <= 0.0
+        || alpha < 0.0
+        || beta < 0.0
+        || alpha + beta >= 1.0
+    {
+        pgrx::error!(
+            "pgquant_garch11_forecast: Need omega > 0, alpha >= 0, beta >= 0, alpha + beta < 1."
+        );
+    }
+
+    let n = returns.len() as f64;
+    let mean = returns.iter().sum::<f64>() / n;
+    let mut next = returns.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / (n - 1.0);
+    let mut current = next;
+    for &r in returns {
+        current = next;
+        next = omega + alpha * r * r + beta * current;
+    }
+
+    let mut path = vec![(0, current, current.sqrt())];
+    for step in 1..=horizon {
+        path.push((step, next, next.sqrt()));
+        next = omega + (alpha + beta) * next;
+    }
+    path
+}
+
+/// Fits GARCH(1,1) with normal innovations and forecasts the conditional variance.
+#[pg_extern]
+pub fn pgquant_garch11_forecast(
+    returns: Vec<f64>,
+    horizon: default!(i32, 1),
+) -> TableIterator<
+    'static,
+    (
+        name!(step, i32),
+        name!(variance, f64),
+        name!(volatility, f64),
+    ),
+> {
+    if horizon < 1 {
+        pgrx::error!("pgquant_garch11_forecast: Horizon must be at least 1.");
+    }
+    let (omega, alpha, beta, _) = pgquant_garch11_normal(returns.clone())
+        .unwrap_or_else(|e| pgrx::error!("{}", e))
+        .next()
+        .unwrap_or_else(|| pgrx::error!("GARCH(1,1) estimation returned no result"));
+    TableIterator::new(garch11_forecast_path(omega, alpha, beta, &returns, horizon))
+}
+
+/// Forecasts from explicit GARCH(1,1) parameters without refitting.
+#[pg_extern(name = "pgquant_garch11_forecast")]
+pub fn pgquant_garch11_forecast_params(
+    omega: f64,
+    alpha: f64,
+    beta: f64,
+    returns: Vec<f64>,
+    horizon: default!(i32, 1),
+) -> TableIterator<
+    'static,
+    (
+        name!(step, i32),
+        name!(variance, f64),
+        name!(volatility, f64),
+    ),
+> {
+    TableIterator::new(garch11_forecast_path(omega, alpha, beta, &returns, horizon))
+}
+
 #[cfg(feature = "pg_test")]
 #[pg_schema]
 mod tests {
     use super::*;
-    #[pg_test(error = "Returns must contain only finite values.")]
+
+    #[pg_test]
+    fn test_garch11_forecast_recursion_and_convergence() {
+        let returns = [1.0, -1.0].repeat(5);
+        let path: Vec<_> = pgquant_garch11_forecast_params(0.1, 0.2, 0.5, returns, 100).collect();
+        let gap: f64 = 10.0 / 9.0 - 0.6;
+        assert!((path[0].1 - (0.6 + gap * 0.5_f64.powi(9))).abs() < 1e-12);
+        assert!((path[1].1 - (0.6 + gap * 0.5_f64.powi(10))).abs() < 1e-12);
+        assert!((path[100].1 - 0.1 / 0.3).abs() < 1e-12);
+    }
+    #[pg_test(error = "pgquant_garch11_normal: Returns must contain only finite values.")]
     fn test_garch11_normal_nan_return() {
         pgquant_garch11_normal(vec![
             0.01,

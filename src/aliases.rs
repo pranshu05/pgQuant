@@ -1110,6 +1110,41 @@ pub fn pgq_garch11_t(
     crate::volatility::garch::pgquant_garch11_t(returns)
 }
 
+/// `pgq_` alias for [`crate::volatility::garch::pgquant_garch11_forecast`].
+#[pg_extern]
+pub fn pgq_garch11_forecast(
+    returns: Vec<f64>,
+    horizon: default!(i32, 1),
+) -> TableIterator<
+    'static,
+    (
+        name!(step, i32),
+        name!(variance, f64),
+        name!(volatility, f64),
+    ),
+> {
+    crate::volatility::garch::pgquant_garch11_forecast(returns, horizon)
+}
+
+/// `pgq_` alias for [`crate::volatility::garch::pgquant_garch11_forecast_params`].
+#[pg_extern(name = "pgq_garch11_forecast")]
+pub fn pgq_garch11_forecast_params(
+    omega: f64,
+    alpha: f64,
+    beta: f64,
+    returns: Vec<f64>,
+    horizon: default!(i32, 1),
+) -> TableIterator<
+    'static,
+    (
+        name!(step, i32),
+        name!(variance, f64),
+        name!(volatility, f64),
+    ),
+> {
+    crate::volatility::garch::pgquant_garch11_forecast_params(omega, alpha, beta, returns, horizon)
+}
+
 /// `pgq_` alias for [`crate::volatility::rolling::pgquant_rolling_vol`].
 #[pg_extern]
 pub fn pgq_rolling_vol(
