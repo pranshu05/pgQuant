@@ -143,6 +143,20 @@ pub fn pgq_drawdown_stats(
     crate::risk::drawdown::pgquant_drawdown_stats(returns)
 }
 
+#[pg_extern]
+pub fn pgq_mc_portfolio_var_es(
+    weights: Vec<f64>,
+    cov_matrix: Vec<f64>,
+    confidence: default!(f64, 0.95),
+    dof: default!(f64, 5.0),
+    paths: default!(i32, 10000),
+    seed: default!(i64, 42),
+) -> TableIterator<'static, (name!(var, f64), name!(es, f64), name!(paths_used, i32))> {
+    crate::risk::portfolio::pgquant_mc_portfolio_var_es(
+        weights, cov_matrix, confidence, dof, paths, seed,
+    )
+}
+
 /// `pgq_` alias for [`crate::risk::portfolio::pgquant_portfolio_var_es`].
 #[pg_extern]
 #[allow(clippy::type_complexity)]

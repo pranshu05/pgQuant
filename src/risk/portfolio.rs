@@ -18,15 +18,7 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 /// relative to the product of the two volatilities (a difference in correlation).
 const SYMMETRY_TOLERANCE: f64 = 1e-8;
 
-/// Pure-Rust core of `pgquant_portfolio_var_es`, free of Postgres calls so it can be unit tested.
-///
-/// `mean_returns` of `None` is a zero mean for every asset.
-pub fn compute_portfolio_var_es(
-    weights: &[f64],
-    cov_matrix: &[f64],
-    confidence: f64,
-    mean_returns: Option<&[f64]>,
-) -> Result<PortfolioRisk, String> {
+fn validate_portfolio(weights: &[f64], cov_matrix: &[f64]) -> Result<(), String> {
     let n = weights.len();
     if n == 0 {
         return Err("Weights array cannot be empty.".to_string());
@@ -53,6 +45,20 @@ pub fn compute_portfolio_var_es(
             }
         }
     }
+    Ok(())
+}
+
+/// Pure-Rust core of `pgquant_portfolio_var_es`, free of Postgres calls so it can be unit tested.
+///
+/// `mean_returns` of `None` is a zero mean for every asset.
+pub fn compute_portfolio_var_es(
+    weights: &[f64],
+    cov_matrix: &[f64],
+    confidence: f64,
+    mean_returns: Option<&[f64]>,
+) -> Result<PortfolioRisk, String> {
+    validate_portfolio(weights, cov_matrix)?;
+    let n = weights.len();
     let mean = match mean_returns {
         None => 0.0,
         Some(means) => {
@@ -129,12 +135,153 @@ pub fn pgquant_portfolio_var_es(
     TableIterator::once((risk.mean, risk.volatility, risk.var, risk.es))
 }
 
+fn compute_mc_portfolio_var_es(
+    weights: &[f64],
+    cov_matrix: &[f64],
+    confidence: f64,
+    dof: f64,
+    paths: i32,
+    seed: i64,
+    mut check_interrupts: impl FnMut(),
+) -> Result<(f64, f64), String> {
+    use nalgebra::{DMatrix, DVector};
+    use rand::{distributions::Distribution, rngs::StdRng, SeedableRng};
+    use statrs::distribution::StudentsT;
+
+    validate_portfolio(weights, cov_matrix)?;
+    if !(confidence > 0.0 && confidence < 1.0) {
+        return Err("Confidence must be strictly between 0 and 1.".into());
+    }
+    if !dof.is_finite() || dof <= 2.0 {
+        return Err("dof must be finite and greater than 2.".into());
+    }
+    if paths < 1000 {
+        return Err("paths must be at least 1000.".into());
+    }
+    let n = weights.len();
+    let factor = DMatrix::from_row_slice(n, n, cov_matrix)
+        .cholesky()
+        .ok_or("Covariance matrix must be positive definite (Cholesky failed).")?;
+    // w' L z = (L' w)' z. Project once to keep each path linear in the asset count.
+    let exposure = factor.l().tr_mul(&DVector::from_column_slice(weights));
+    // A standard Student-t has variance dof / (dof - 2).
+    let innovation =
+        StudentsT::new(0.0, ((dof - 2.0) / dof).sqrt(), dof).map_err(|e| e.to_string())?;
+    let mut rng = StdRng::seed_from_u64(seed as u64);
+    let mut returns = Vec::new();
+    returns
+        .try_reserve_exact(paths as usize)
+        .map_err(|e| e.to_string())?;
+    for path in 0..paths {
+        if path % 1024 == 0 {
+            check_interrupts();
+        }
+        returns.push(
+            exposure
+                .iter()
+                .map(|w| w * innovation.sample(&mut rng))
+                .sum(),
+        );
+    }
+    super::var_es::compute_var_es_historical(returns, confidence).map_err(String::from)
+}
+
+/// Seeded Monte Carlo loss VaR and ES with independent unit-variance Student-t
+/// innovations correlated by the Cholesky factor of the asset covariance.
+#[pg_extern]
+pub fn pgquant_mc_portfolio_var_es(
+    weights: Vec<f64>,
+    cov_matrix: Vec<f64>,
+    confidence: default!(f64, 0.95),
+    dof: default!(f64, 5.0),
+    paths: default!(i32, 10000),
+    seed: default!(i64, 42),
+) -> TableIterator<'static, (name!(var, f64), name!(es, f64), name!(paths_used, i32))> {
+    let (var, es) =
+        compute_mc_portfolio_var_es(&weights, &cov_matrix, confidence, dof, paths, seed, || {
+            pgrx::check_for_interrupts!();
+        })
+        .unwrap_or_else(|message| error!("{message}"));
+    TableIterator::once((var, es, paths))
+}
+
 #[cfg(test)]
 mod unit_tests {
     use super::*;
 
     const WEIGHTS: [f64; 2] = [0.6, 0.4];
     const COV: [f64; 4] = [0.04, 0.015, 0.015, 0.09];
+
+    #[test]
+    fn mc_portfolio_gaussian_limit_and_seed() {
+        let diagonal = [0.04, 0.0, 0.0, 0.09];
+        let paths = 100_000;
+        let simulate = |seed| {
+            compute_mc_portfolio_var_es(&WEIGHTS, &diagonal, 0.95, 1e6, paths, seed, || {}).unwrap()
+        };
+        let first = simulate(42);
+        let repeat = simulate(42);
+        let second = simulate(43);
+        assert_eq!(first.0.to_bits(), repeat.0.to_bits());
+        assert_eq!(first.1.to_bits(), repeat.1.to_bits());
+        assert_ne!(first, second);
+        let risk = compute_portfolio_var_es(&WEIGHTS, &diagonal, 0.95, None).unwrap();
+        // Normal quantile SE and ES influence-function SE, using
+        // E[(Z-z)_+^2] = (1+z^2) p - z phi(z) for upper tail probability p.
+        let p = 0.05;
+        let z = risk.var / risk.volatility;
+        let phi = (-0.5 * z * z).exp() / (2.0 * std::f64::consts::PI).sqrt();
+        let scale = risk.volatility / (paths as f64).sqrt();
+        let var_se = scale * (p * (1.0_f64 - p)).sqrt() / phi;
+        let es_se = scale * ((1.0 + z * z) * p - z * phi - (phi - z * p).powi(2)).sqrt() / p;
+        for (var, es) in [first, second] {
+            assert!(es >= var);
+            assert!((var - risk.var).abs() < 3.0 * var_se);
+            assert!((es - risk.es).abs() < 3.0 * es_se);
+        }
+        assert!((first.0 - second.0).abs() < 3.0 * var_se);
+        assert!((first.1 - second.1).abs() < 3.0 * es_se);
+    }
+
+    #[test]
+    fn mc_portfolio_student_tail_and_correlation() {
+        // For t(5) scaled to unit variance, the 99% quantile is 2.60646.
+        let (var, es) =
+            compute_mc_portfolio_var_es(&[1.0], &[1.0], 0.99, 5.0, 100_000, -1, || {}).unwrap();
+        assert!((var - 2.60646).abs() < 0.12);
+        assert!(es >= var);
+        let hedge = [1.0, -1.0];
+        let analytic = compute_portfolio_var_es(&hedge, &COV, 0.95, None).unwrap();
+        let (var, es) =
+            compute_mc_portfolio_var_es(&hedge, &COV, 0.95, 1e6, 100_000, 42, || {}).unwrap();
+        assert!((var - analytic.var).abs() < 0.01);
+        assert!((es - analytic.es).abs() < 0.01);
+    }
+
+    #[test]
+    fn mc_portfolio_validation() {
+        let error = |w: &[f64], c: &[f64], conf, dof, paths| {
+            compute_mc_portfolio_var_es(w, c, conf, dof, paths, 42, || {}).unwrap_err()
+        };
+        for (w, c, message) in [
+            (&[][..], &[][..], "empty"),
+            (&WEIGHTS, &[1.0], "length"),
+            (&[f64::NAN, 1.0], &COV, "finite"),
+            (&[1.0], &[f64::INFINITY], "finite"),
+            (&WEIGHTS, &[1.0, 0.0, 0.5, 1.0], "symmetric"),
+            (&WEIGHTS, &[1.0; 4], "positive definite"),
+            (&WEIGHTS, &[1.0, 2.0, 2.0, 1.0], "positive definite"),
+        ] {
+            assert!(error(w, c, 0.95, 5.0, 1000).contains(message));
+        }
+        for conf in [0.0, 1.0, f64::NAN] {
+            assert!(error(&WEIGHTS, &COV, conf, 5.0, 1000).contains("Confidence"));
+        }
+        for dof in [1.0, 2.0, f64::NAN, f64::INFINITY] {
+            assert!(error(&WEIGHTS, &COV, 0.95, dof, 1000).contains("dof"));
+        }
+        assert!(error(&WEIGHTS, &COV, 0.95, 5.0, 999).contains("paths"));
+    }
 
     #[test]
     fn test_portfolio_var_es_two_assets_by_hand() {
@@ -211,6 +358,20 @@ mod unit_tests {
 #[pg_schema]
 mod tests {
     use super::*;
+
+    #[pg_test]
+    fn test_mc_portfolio_sql_defaults_and_alias() {
+        let query = "SELECT a.paths_used = 10000 AND a.es >= a.var AND
+                     a.var = b.var AND a.es = b.es AND a.paths_used = b.paths_used
+                     FROM pgquant_mc_portfolio_var_es(ARRAY[1.0], ARRAY[0.04]) a
+                     CROSS JOIN pgq_mc_portfolio_var_es(ARRAY[1.0], ARRAY[0.04], 0.95, 5, 10000, 42) b";
+        assert_eq!(Spi::get_one::<bool>(query).unwrap(), Some(true));
+    }
+
+    #[pg_test(error = "Covariance matrix must be positive definite (Cholesky failed).")]
+    fn test_mc_portfolio_singular_covariance() {
+        let _ = pgquant_mc_portfolio_var_es(vec![0.5, 0.5], vec![1.0; 4], 0.95, 5.0, 1000, 42);
+    }
 
     #[pg_test]
     fn test_pg_portfolio_var_es_matches_gaussian_functions() {

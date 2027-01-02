@@ -158,6 +158,23 @@ The Gaussian VaR and ES of a portfolio, straight from its weights and a covarian
 
   The weights don't have to sum to `1`, unlike in `pgquant_risk_decomposition`, so long-short books work. Positions in currency work too, and then all four columns are in currency. The horizon is that of the covariance matrix: daily covariances give a one-day VaR. A `NULL` weights array or a `NULL` covariance matrix raises an error naming the argument, as does a matrix that is asymmetric beyond rounding or a portfolio variance that is not positive.
 
+### `pgquant_mc_portfolio_var_es(weights, cov_matrix, confidence DEFAULT 0.95, dof DEFAULT 5, paths DEFAULT 10000, seed DEFAULT 42)`
+
+Estimate loss VaR and expected shortfall for a zero-mean linear portfolio with heavy-tailed shocks. The alias is `pgq_mc_portfolio_var_es`.
+
+```sql
+SELECT * FROM pgquant_mc_portfolio_var_es(
+    ARRAY[0.6, 0.4], ARRAY[0.04, 0.015, 0.015, 0.09],
+    0.99, 5.0, 100000, 42
+);
+```
+
+Supply a nonempty array of finite weights and a flattened, symmetric, positive definite covariance matrix in the same asset order. For N weights, supply N² finite entries. Confidence must be strictly between 0 and 1, degrees of freedom (`dof`) must be finite and greater than 2, and `paths` must be at least 1,000.
+
+Each path draws independent Student-t shocks, scales them by `sqrt((dof - 2) / dof)` for unit variance, then applies the Cholesky factor of the covariance matrix. As degrees of freedom increase, the portfolio approaches the Gaussian model in `pgquant_portfolio_var_es`.
+
+The single output row contains `var`, `es` and `paths_used`. As in historical VaR, take the worst `max(1, round((1 - confidence) * paths))` losses. VaR is the smallest loss in that tail and ES is its mean, so ES is at least VaR by construction. Repeating the inputs and seed reproduces the same estimates. At 99% confidence, 100,000 paths give 1,000 tail observations. Monte Carlo error falls roughly as `1/sqrt(paths)`, so quadrupling the path count roughly halves the error.
+
 ### `pgquant_es_decomposition(query TEXT, weights DOUBLE PRECISION[], confidence DOUBLE PRECISION DEFAULT 0.975)`
 Which position contributes how much to the portfolio's historical ES.
 
