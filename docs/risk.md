@@ -605,7 +605,7 @@ Alias: `pgq_probabilistic_sharpe`.
 ### `pgquant_rolling_beta(query TEXT, benchmark TEXT, window INTEGER)`
 - **Arguments:** A SQL query returning `symbol`, `date`, and `return` columns; the benchmark symbol; and the rolling window size (must be greater than 1).
 - **Returns:** A set of rows containing `symbol`, `date`, and `beta`. Each beta is calculated over a rolling window of aligned dates ending at the returned date.
-- **Behavior:** Only complete windows are returned. Dates are aligned across symbols before calculating beta. The benchmark must have non-zero variance in each window.
+- **Behavior:** Only complete windows are returned. Dates are aligned across symbols before calculating beta. The benchmark's own row is excluded from the output. The window counts observations, not calendar days. The benchmark must have non-zero variance in every window; otherwise, the entire call returns an error.
 - **Example:**
   ```sql
   SELECT *
@@ -614,7 +614,7 @@ Alias: `pgq_probabilistic_sharpe`.
       'SPY',
       30
   );
-
+  ```
 
 ### `pgquant_beta(asset_returns DOUBLE PRECISION[], benchmark_returns DOUBLE PRECISION[])`
 - **Arguments:** as above.

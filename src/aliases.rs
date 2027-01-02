@@ -547,7 +547,7 @@ pub fn pgq_rolling_beta(
     pgrx::spi::Error,
 > {
     crate::risk::beta_alpha::pgquant_rolling_beta(query, benchmark, window)
-} 
+}
 
 /// `pgq_` alias for [`crate::risk::var_backtest::pgquant_var_backtest`].
 #[allow(clippy::type_complexity)]
