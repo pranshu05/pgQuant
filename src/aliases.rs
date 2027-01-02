@@ -466,6 +466,15 @@ pub fn pgq_ljung_box(
     crate::risk::statistics::pgquant_ljung_box(returns, lags, squared)
 }
 
+/// `pgq_` alias for [`crate::risk::statistics::pgquant_autocorr`].
+#[pg_extern]
+pub fn pgq_autocorr(
+    returns: Vec<f64>,
+    max_lag: default!(i32, 10),
+) -> TableIterator<'static, (name!(lag, i32), name!(acf, f64), name!(band, f64))> {
+    crate::risk::statistics::pgquant_autocorr(returns, max_lag)
+}
+
 /// `pgq_` alias for [`crate::risk::var_backtest::pgquant_var_backtest`].
 #[allow(clippy::type_complexity)]
 #[pg_extern]

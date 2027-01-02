@@ -157,6 +157,76 @@ pub fn pgquant_ljung_box(
     TableIterator::once((statistic, p_value, lags, n))
 }
 
+fn compute_autocorr(returns: &[f64], max_lag: i32) -> Result<Vec<(i32, f64, f64)>, String> {
+    let n = returns.len();
+
+    if n < 4 {
+        return Err("Autocorrelation requires at least four returns".into());
+    }
+
+    if max_lag < 1 || max_lag as usize >= n {
+        return Err(format!(
+            "Maximum lag must satisfy 1 <= max_lag < n (max_lag = {max_lag}, n = {n})"
+        ));
+    }
+
+    if returns.iter().any(|value| !value.is_finite()) {
+        return Err("Returns array cannot contain NaN or infinite values".into());
+    }
+
+    let scale = returns
+        .iter()
+        .map(|value| value.abs())
+        .fold(0.0_f64, f64::max);
+
+    if scale == 0.0 || returns.iter().all(|value| *value == returns[0]) {
+        return Err("Autocorrelation is undefined for a constant series".into());
+    }
+
+    let scaled: Vec<f64> = returns.iter().map(|value| value / scale).collect();
+    let mean = scaled.iter().sum::<f64>() / n as f64;
+
+    let centered: Vec<f64> = scaled.iter().map(|value| value - mean).collect();
+
+    let denominator = centered.iter().map(|value| value * value).sum::<f64>();
+
+    if denominator <= 0.0 || !denominator.is_finite() {
+        return Err("Autocorrelation requires positive finite variance".into());
+    }
+
+    let band = 1.96 / (n as f64).sqrt();
+    let mut rows = Vec::with_capacity(max_lag as usize + 1);
+
+    rows.push((0, 1.0, band));
+
+    for lag in 1..=max_lag as usize {
+        let numerator = centered[lag..]
+            .iter()
+            .zip(&centered[..n - lag])
+            .map(|(a, b)| a * b)
+            .sum::<f64>();
+
+        rows.push((lag as i32, numerator / denominator, band));
+    }
+
+    Ok(rows)
+}
+
+/// Computes the biased sample autocorrelation function.
+///
+/// Returns lags zero through max_lag and the approximate
+/// white-noise confidence bound 1.96 / sqrt(n).
+/// Observations must be supplied in chronological order.
+#[pg_extern]
+pub fn pgquant_autocorr(
+    returns: Vec<f64>,
+    max_lag: default!(i32, 10),
+) -> TableIterator<'static, (name!(lag, i32), name!(acf, f64), name!(band, f64))> {
+    let rows = compute_autocorr(&returns, max_lag).unwrap_or_else(|message| error!("{message}"));
+
+    TableIterator::new(rows.into_iter())
+}
+
 #[cfg(test)]
 mod unit_tests {
     use super::*;
@@ -325,6 +395,94 @@ mod unit_tests {
     }
 
     #[test]
+    fn autocorr_matches_hand_calculation() {
+        let rows = compute_autocorr(&[1.0, 2.0, 3.0, 4.0], 3).unwrap();
+
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0], (0, 1.0, 0.98));
+
+        for (i, expected) in [1.0, 0.25, -0.3, -0.45].iter().enumerate() {
+            assert_eq!(rows[i].0, i as i32);
+            assert_close(rows[i].1, *expected);
+            assert_close(rows[i].2, 0.98);
+        }
+    }
+
+    #[test]
+    fn autocorr_matches_ar1_reference() {
+        let returns = ar1_sample(10000, 0.6, 1);
+        let rows = compute_autocorr(&returns, 5).unwrap();
+
+        let n = returns.len();
+        let mean = returns.iter().sum::<f64>() / n as f64;
+
+        let variance = returns.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / n as f64;
+
+        assert_eq!(rows[0].1, 1.0);
+        assert!((rows[1].1 - 0.6).abs() < 0.05);
+
+        for (lag, acf, band) in rows {
+            let k = lag as usize;
+
+            let covariance = (k..n)
+                .map(|i| (returns[i] - mean) * (returns[i - k] - mean))
+                .sum::<f64>()
+                / n as f64;
+
+            assert_close(acf, covariance / variance);
+            assert_close(band, 1.96 / (n as f64).sqrt());
+
+            assert!((acf - 0.6_f64.powi(lag)).abs() < 0.05);
+        }
+    }
+
+    #[test]
+    fn autocorr_rejects_invalid_inputs() {
+        assert_eq!(
+            compute_autocorr(&[1.0, 2.0, 3.0], 1).unwrap_err(),
+            "Autocorrelation requires at least four returns"
+        );
+
+        let returns = [1.0, 2.0, 3.0, 4.0];
+
+        for lag in [-1, 0, 4, 5] {
+            assert_eq!(
+                compute_autocorr(&returns, lag).unwrap_err(),
+                format!("Maximum lag must satisfy 1 <= max_lag < n (max_lag = {lag}, n = 4)")
+            );
+        }
+
+        assert_eq!(
+            compute_autocorr(&[1.0; 4], 1).unwrap_err(),
+            "Autocorrelation is undefined for a constant series"
+        );
+
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                compute_autocorr(&[1.0, 2.0, 3.0, invalid], 1).unwrap_err(),
+                "Returns array cannot contain NaN or infinite values"
+            );
+        }
+    }
+
+    #[test]
+    fn autocorr_handles_extreme_scales() {
+        let ordinary = [0.5, -1.0, 0.25, 0.125];
+        let expected = compute_autocorr(&ordinary, 3).unwrap();
+
+        for scale in [f64::MAX, f64::MIN_POSITIVE] {
+            let scaled = ordinary.map(|value| value * scale);
+            let actual = compute_autocorr(&scaled, 3).unwrap();
+
+            for (a, b) in actual.iter().zip(&expected) {
+                assert_eq!(a.0, b.0);
+                assert_close(a.1, b.1);
+                assert_close(a.2, b.2);
+            }
+        }
+    }
+
+    #[test]
     fn ljung_box_rejects_invalid_inputs() {
         assert!(compute_ljung_box(&[1.0, 2.0], 1, false).is_err());
         assert!(compute_ljung_box(&[1.0, 2.0, 3.0], 0, false).is_err());
@@ -438,6 +596,66 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ok, Some(true));
+    }
+
+    #[pg_test]
+    fn test_autocorr_sql() {
+        let ok = Spi::get_one::<bool>(
+            "SELECT count(*) = 4
+                AND bool_and(abs(band - 0.98) < 1e-12)
+                AND bool_and(abs(acf - CASE lag
+                    WHEN 0 THEN 1.0
+                    WHEN 1 THEN 0.25
+                    WHEN 2 THEN -0.3
+                    WHEN 3 THEN -0.45
+                END) < 1e-12)
+             FROM pgquant_autocorr(ARRAY[1,2,3,4]::float8[], 3)",
+        )
+        .unwrap();
+
+        assert_eq!(ok, Some(true));
+    }
+
+    #[pg_test]
+    fn test_autocorr_alias() {
+        let ok = Spi::get_one::<bool>(
+            "SELECT count(*) = 11
+                AND bool_and(a.acf = b.acf AND a.band = b.band)
+             FROM pgq_autocorr(
+                 ARRAY[1,2,3,4,5,6,7,8,9,10,11]::float8[]
+             ) a
+             JOIN pgquant_autocorr(
+                 ARRAY[1,2,3,4,5,6,7,8,9,10,11]::float8[], 10
+             ) b USING (lag)",
+        )
+        .unwrap();
+
+        assert_eq!(ok, Some(true));
+    }
+
+    #[pg_test(error = "Autocorrelation requires at least four returns")]
+    fn test_autocorr_sql_short_sample() {
+        Spi::run("SELECT * FROM pgquant_autocorr(ARRAY[1,2,3]::float8[], 1)").unwrap();
+    }
+
+    #[pg_test(error = "Autocorrelation is undefined for a constant series")]
+    fn test_autocorr_sql_constant() {
+        Spi::run("SELECT * FROM pgquant_autocorr(ARRAY[1,1,1,1]::float8[], 1)").unwrap();
+    }
+
+    #[pg_test(error = "Returns array cannot contain NaN or infinite values")]
+    fn test_autocorr_sql_nonfinite() {
+        Spi::run(
+            "SELECT * FROM pgquant_autocorr(
+                ARRAY[1,2,3,'NaN'::float8], 1
+            )",
+        )
+        .unwrap();
+    }
+
+    #[pg_test(error = "Maximum lag must satisfy 1 <= max_lag < n (max_lag = 4, n = 4)")]
+    fn test_autocorr_sql_invalid_lag() {
+        Spi::run("SELECT * FROM pgquant_autocorr(ARRAY[1,2,3,4]::float8[], 4)").unwrap();
     }
 
     #[pg_test(error = "Lags must satisfy 1 <= lags < n (lags = 3, n = 3)")]
