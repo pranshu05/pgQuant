@@ -68,11 +68,9 @@ pub fn compute_variance_ratio(
             sum_sq_q += r_q * r_q;
         }
 
-        let nq = q_f * (n_f - q_f + 1.0) * (1.0 - q_f / n_f);
-        let var_q = sum_sq_q / nq;
-        let vr = var_q / var_1;
-
-    
+    let nq = q_f * (n_f - q_f + 1.0) * (1.0 - q_f / n_f);
+    let var_q = sum_sq_q / nq;
+    let vr = var_q / var_1;
         let z_stat = if !robust {
             let asym_var = 2.0 * (2.0 * q_f - 1.0) * (q_f - 1.0) / (3.0 * q_f * nq);
             (vr - 1.0) / asym_var.sqrt()
