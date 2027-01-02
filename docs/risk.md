@@ -768,6 +768,38 @@ The regression has a constant and no trend:
 
 ## Return series diagnostics
 
+### `pgquant_autocorr(returns DOUBLE PRECISION[], max_lag INTEGER DEFAULT 10)`
+
+Computes the sample autocorrelation function (ACF) for lags
+zero through `max_lag`.
+
+Returns:
+
+- `lag`: observation lag, including zero.
+- `acf`: sample autocorrelation at that lag.
+- `band`: approximate 95% white-noise confidence bound,
+  calculated as `1.96 / sqrt(n)`.
+
+Uses the biased autocovariance estimator with denominator
+`n` rather than `n - lag`. Lag zero is exactly 1.0.
+
+Supply observations in chronological order. The bounds
+are pointwise white-noise reference bounds around zero.
+
+At least four finite returns are required.
+The maximum lag must satisfy `1 <= max_lag < n`.
+Constant series are rejected because autocorrelation is
+undefined when variance is zero.
+
+Alias: `pgq_autocorr`.
+
+```sql
+SELECT * FROM pgquant_autocorr(
+    ARRAY(SELECT simple_return FROM rets ORDER BY date),
+    10
+);
+```
+
 ### `pgquant_ljung_box(returns DOUBLE PRECISION[], lags INTEGER DEFAULT 10, squared BOOLEAN DEFAULT false)`
 
 Tests the joint null hypothesis of zero autocorrelation at lags 1 through
