@@ -383,6 +383,26 @@ pub fn pgq_es_t(mean: f64, stddev: f64, dof: f64, confidence: f64) -> f64 {
     crate::risk::var_es::pgquant_es_t(mean, stddev, dof, confidence)
 }
 
+/// `pgq_` alias for [`crate::risk::rolling_corr::pgquant_rolling_corr`].
+#[pg_extern]
+pub fn pgq_rolling_corr(
+    query: &str,
+    benchmark: &str,
+    window: default!(i32, 250),
+) -> Result<
+    pgrx::iter::TableIterator<
+        'static,
+        (
+            name!(symbol, String),
+            name!(date, pgrx::datum::Date),
+            name!(corr, Option<f64>),
+        ),
+    >,
+    pgrx::spi::Error,
+> {
+    crate::risk::rolling_corr::pgquant_rolling_corr(query, benchmark, window)
+}
+
 /// `pgq_` alias for [`crate::risk::rolling_ratios::pgquant_rolling_sharpe`].
 #[pg_extern]
 pub fn pgq_rolling_sharpe(
