@@ -51,28 +51,26 @@ pub fn compute_variance_ratio(
     let mut out = Vec::with_capacity(q_lags.len());
     for &q in q_lags {
         if q < 2 {
-            return Err(format!("q must be >= 2, got {q}"));
+            return Err(format!("pgquant_variance_ratio: q must be >= 2, got {q}"));
         }
         let q_usize = q as usize;
         if q_usize >= n {
-            return Err(format!("q ({q}) must be less than returns length ({n})"));
+            return Err(format!("pgquant_variance_ratio: q ({q}) must be less than returns length ({n})"));
         }
 
         let q_f = q as f64;
         // Rolling sum of q consecutive returns: r_t(q) = sum_{k=0}^{q-1} r_{t-k}
-        let _m = n - q_usize + 1;
         let mut sum_sq_q = 0.0_f64;
         for t in (q_usize - 1)..n {
             let r_q = prefix[t + 1] - prefix[t + 1 - q_usize];
             sum_sq_q += r_q * r_q;
         }
 
-        let denom_q = q_f * (n_f - q_f + 1.0) * (1.0 - q_f / n_f);
-        let var_q = sum_sq_q / denom_q;
+        let nq = q_f * (n_f - q_f + 1.0) * (1.0 - q_f / n_f);
+    let var_q = sum_sq_q / nq;
         let vr = var_q / var_1;
 
-        let nq = q_f * (n_f - q_f + 1.0) * (1.0 - q_f / n_f);
-
+    
         let z_stat = if !robust {
             let asym_var = 2.0 * (2.0 * q_f - 1.0) * (q_f - 1.0) / (3.0 * q_f * nq);
             (vr - 1.0) / asym_var.sqrt()
@@ -86,7 +84,7 @@ pub fn compute_variance_ratio(
             let mut theta = 0.0_f64;
             for k in 1..q_usize {
                 let k_f = k as f64;
-                let weight = (1.0 - k_f / q_f).powi(2);
+                let weight = (2.0 * (q_f - k_f) / q_f).powi(2);
                 let mut num = 0.0_f64;
                 let mut den = 0.0_f64;
                 for t in k..n {
@@ -96,15 +94,13 @@ pub fn compute_variance_ratio(
                     den += b;
                 }
                 if den > 0.0 {
-                    let delta_k = (n_f * num) / (den * den);
+                    let delta_k = (n_f * num) / (sum_sq_r * sum_sq_r);
                     theta += weight * delta_k;
                 }
             }
 
-            let scale = (n_f * sum_sq_r) / (sum_sq_r * sum_sq_r);
-            let _ = scale;
             let var_hc = theta.max(1e-18);
-            (vr - 1.0) / var_hc.sqrt()
+            (vr - 1.0) / (var_hc / nq).sqrt()
         };
 
         let p_value = two_sided_p_value(z_stat);
@@ -185,9 +181,9 @@ mod tests {
         assert!(homo[0].vr.is_finite());
         assert!(rob[0].p_value > 0.0 && rob[0].p_value <= 1.0);
     }
-
     #[cfg(feature = "pg_test")]
-#[pgrx::pg_test]
+    #[cfg(feature = "pg_test")]
+    #[pgrx::pg_test]
     fn test_pgquant_variance_ratio_sql() {
         let res = Spi::get_one::<i64>(
             "SELECT count(*) FROM pgquant_variance_ratio(
