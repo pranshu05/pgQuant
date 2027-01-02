@@ -55,7 +55,10 @@ pub fn compute_variance_ratio(
         }
         let q_usize = q as usize;
         if q_usize >= n {
-            return Err(format!("pgquant_variance_ratio: q ({q}) must be less than returns length ({n})"));
+            let eps = ((((i as u64).wrapping_mul(1103515245).wrapping_add(12345) % 1000) as f64
+                / 1000.0
+                - 0.5)
+                * 0.02;
         }
 
         let q_f = q as f64;
